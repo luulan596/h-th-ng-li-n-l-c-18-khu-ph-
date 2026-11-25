@@ -12,7 +12,19 @@
 
 import React, { useMemo } from 'react';
 import { Personnel, Headquarters, RedSite } from '../types';
-import { isBanThuongTruc, isKeyLeader, isDeputyLeader, isPartyOfficial } from '../utils/helpers';
+import {
+  isBanThuongTruc,
+  isChuyenVien,
+  isKeyLeader,
+  isDeputyLeader,
+  isPartyOfficial,
+  isThanhVien,
+  isBiThuChiBo,
+  isCanhSatKhuVuc,
+  isExtendedContact,
+  isBanCTMTKhuPho,
+  removeVietnameseTones,
+} from '../utils/helpers';
 import { 
   Users, 
   Award, 
@@ -42,31 +54,45 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   redSitesList,
   onSelectKhuPho,
 }) => {
-  // Thống kê chức danh
+  // Thống kê chức danh (phân biệt Nhân sự Ban CTMT với Danh bạ liên hệ mở rộng, không dùng ID)
   const stats = useMemo(() => {
-    // 1. Xác định tập dữ liệu thống kê (143 cán bộ Khu phố)
-    const targetList = personnelList.filter(item => {
-      // Loại bỏ 11 người đầu (dựa theo id <= 11 hoặc có khu_pho)
-      const idNum = parseInt(String(item.id || '').replace(/\D/g, ''), 10);
-      return (idNum > 11 || (!isNaN(idNum) && idNum > 11)) && Boolean(item.khuPho || (item as any).khu_pho);
-    });
-
-    const targetTotal = targetList.length || 143;
+    // 1. Tập nhân sự Ban Công tác Mặt trận 18 Khu phố (dựa theo chức danh & khu phố, loại bỏ Thường trực, Chuyên viên và liên hệ mở rộng)
+    const targetList = personnelList.filter(isBanCTMTKhuPho);
+    const targetTotal = targetList.length;
 
     const btt = personnelList.filter(isBanThuongTruc).length;
+    const chuyenVien = personnelList.filter(isChuyenVien).length;
     const truongBan = targetList.filter(isKeyLeader).length;
     const phoBan = targetList.filter(isDeputyLeader).length;
     const capUy = targetList.filter(isPartyOfficial).length;
-    const thanhVien = targetTotal - truongBan - phoBan;
+    const thanhVien = targetList.filter(isThanhVien).length;
 
-    // 2. Tính CƠ CẤU GIỚI TÍNH
-    const namCount = targetList.filter(p => {
-      const g = String((p as any).gioi_tinh || (p as any).gioiTinh || p.gender || '').trim().toLowerCase();
-      return g === 'nam';
-    }).length;
-    const nuCount = targetTotal - namCount;
+    // Nhóm danh bạ liên hệ mở rộng (Bí thư Chi bộ & Cảnh sát khu vực)
+    const biThuChiBoCount = personnelList.filter(isBiThuChiBo).length;
+    const canhSatKhuVucCount = personnelList.filter(isCanhSatKhuVuc).length;
+    const extendedTotal = personnelList.filter(isExtendedContact).length;
+    const matTranSystemTotal = btt + chuyenVien + targetTotal;
+    const totalAllContacts = personnelList.length;
 
-    // 3. Tính CƠ CẤU ĐỘ TUỔI
+    // 2. Tính CƠ CẤU GIỚI TÍNH trên nhân sự Ban CTMT (tuyệt đối không gộp người thiếu giới tính vào Nữ)
+    let namCount = 0;
+    let nuCount = 0;
+    let unknownGenderCount = 0;
+    targetList.forEach(p => {
+      const g = removeVietnameseTones(
+        String((p as any).gioi_tinh || (p as any).gioiTinh || p.gender || '')
+      ).trim().toLowerCase();
+      if (g === 'nam') {
+        namCount++;
+      } else if (g === 'nu') {
+        nuCount++;
+      } else {
+        unknownGenderCount++;
+      }
+    });
+    const genderKnownTotal = namCount + nuCount;
+
+    // 3. Tính CƠ CẤU ĐỘ TUỔI trên nhân sự Ban CTMT có năm sinh hợp lệ
     const currentYear = 2026;
     let under40 = 0, age40_50 = 0, age51_60 = 0, over60 = 0;
     
@@ -81,8 +107,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         else over60++;
       }
     });
+    const ageKnownTotal = under40 + age40_50 + age51_60 + over60;
 
-    // Thống kê đoàn thể kiêm nhiệm
+    // Thống kê đoàn thể kiêm nhiệm trên nhân sự Ban CTMT
     let phuNuCount = 0;
     let ccbCount = 0;
     let doanTnCount = 0;
@@ -101,12 +128,21 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     return {
       total: targetTotal,
       btt,
+      chuyenVien,
       truongBan,
       phoBan,
       thanhVien,
       capUy,
+      biThuChiBoCount,
+      canhSatKhuVucCount,
+      extendedTotal,
+      matTranSystemTotal,
+      totalAllContacts,
       namCount,
       nuCount,
+      unknownGenderCount,
+      genderKnownTotal,
+      ageKnownTotal,
       ageGroups: { under40, age40_50, age51_60, over60 },
       doanThe: { phuNuCount, ccbCount, doanTnCount, nctCount, ctdCount },
     };
@@ -206,9 +242,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
             <div className="flex items-center gap-2">
               <PieIcon className="w-4 h-4 text-red-700" />
-              <h3 className="text-sm font-bold text-slate-900 uppercase">Cơ cấu Giới tính</h3>
+              <h3 className="text-sm font-bold text-slate-900 uppercase">Cơ cấu Giới tính (Ban CTMT)</h3>
             </div>
-            <span className="text-xs text-slate-500 font-medium">Tổng số: {stats.total}</span>
+            <span className="text-xs text-slate-500 font-medium">Có dữ liệu: {stats.genderKnownTotal}/{stats.total}</span>
           </div>
 
           <div className="grid grid-cols-2 gap-3 pt-2">
@@ -216,7 +252,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <div className="text-xs font-bold text-blue-900 uppercase text-center">Nam giới</div>
               <div className="text-2xl font-black text-blue-950 mt-1 text-center">{stats.namCount}</div>
               <div className="text-[11px] text-blue-700 font-semibold mt-0.5 text-center">
-                {Math.round((stats.namCount / (stats.total || 1)) * 100)}%
+                {stats.genderKnownTotal > 0 ? Math.round((stats.namCount / stats.genderKnownTotal) * 100) : 0}%
               </div>
             </div>
 
@@ -224,10 +260,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <div className="text-xs font-bold text-rose-900 uppercase text-center">Nữ giới</div>
               <div className="text-2xl font-black text-rose-950 mt-1 text-center">{stats.nuCount}</div>
               <div className="text-[11px] text-rose-700 font-semibold mt-0.5 text-center">
-                {Math.round((stats.nuCount / (stats.total || 1)) * 100)}%
+                {stats.genderKnownTotal > 0 ? Math.round((stats.nuCount / stats.genderKnownTotal) * 100) : 0}%
               </div>
             </div>
           </div>
+
+          {stats.unknownGenderCount > 0 && (
+            <p className="text-[11px] text-slate-500 font-medium pt-1">
+              Chưa có thông tin giới tính: <span className="font-bold text-slate-700">{stats.unknownGenderCount}</span> nhân sự (không tính vào Nam/Nữ)
+            </p>
+          )}
         </div>
 
         {/* Khối Độ tuổi */}
@@ -235,9 +277,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
             <div className="flex items-center gap-2">
               <TrendingUp className="w-4 h-4 text-emerald-700" />
-              <h3 className="text-sm font-bold text-slate-900 uppercase">Cơ cấu Độ tuổi</h3>
+              <h3 className="text-sm font-bold text-slate-900 uppercase">Cơ cấu Độ tuổi (Ban CTMT)</h3>
             </div>
-            <span className="text-xs text-slate-500 font-medium">Biểu đồ nhóm tuổi</span>
+            <span className="text-xs text-slate-500 font-medium">Có năm sinh: {stats.ageKnownTotal}/{stats.total}</span>
           </div>
 
           <div className="space-y-2.5 pt-1">
@@ -250,12 +292,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <div key={group.label} className="space-y-1">
                 <div className="flex justify-between text-[11px] font-bold">
                   <span className="text-slate-600">{group.label}</span>
-                  <span className="text-slate-900">{group.count} Đ/c ({Math.round((group.count / (stats.total || 1)) * 100)}%)</span>
+                  <span className="text-slate-900">
+                    {group.count} Đ/c ({stats.ageKnownTotal > 0 ? Math.round((group.count / stats.ageKnownTotal) * 100) : 0}%)
+                  </span>
                 </div>
                 <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
                   <div 
                     className={`${group.color} h-full rounded-full`} 
-                    style={{ width: `${(group.count / (stats.total || 1)) * 100}%` }}
+                    style={{ width: `${stats.ageKnownTotal > 0 ? (group.count / stats.ageKnownTotal) * 100 : 0}%` }}
                   />
                 </div>
               </div>
@@ -290,6 +334,36 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-center justify-between p-3 rounded-lg bg-slate-50 border border-slate-100">
             <span className="text-[11px] font-bold text-slate-600 uppercase">NCT & CTĐ</span>
             <span className="font-black text-red-900">{stats.doanThe.nctCount + stats.doanThe.ctdCount}</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Khối Danh bạ liên hệ mở rộng (Tách biệt khỏi số liệu nhân sự Ban CTMT) */}
+      <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-2xs space-y-3">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-emerald-700" />
+            <h3 className="text-sm font-bold text-slate-900 uppercase">Phân tách Nhân sự Mặt trận & Danh bạ Liên hệ Mở rộng</h3>
+          </div>
+          <span className="text-xs text-slate-500 font-medium">Tổng toàn danh bạ: {stats.totalAllContacts}</span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 pt-1">
+          <div className="flex items-center justify-between p-3 rounded-lg bg-red-50/70 border border-red-100">
+            <span className="text-[11px] font-bold text-red-900 uppercase">Hệ thống Mặt trận</span>
+            <span className="font-black text-red-950">{stats.matTranSystemTotal}</span>
+          </div>
+          <div className="flex items-center justify-between p-3 rounded-lg bg-amber-50/70 border border-amber-100">
+            <span className="text-[11px] font-bold text-amber-900 uppercase">Liên hệ mở rộng</span>
+            <span className="font-black text-amber-950">{stats.extendedTotal}</span>
+          </div>
+          <div className="flex items-center justify-between p-3 rounded-lg bg-rose-50/70 border border-rose-100">
+            <span className="text-[11px] font-bold text-rose-900 uppercase">Bí thư Chi bộ</span>
+            <span className="font-black text-rose-950">{stats.biThuChiBoCount}</span>
+          </div>
+          <div className="flex items-center justify-between p-3 rounded-lg bg-emerald-50/70 border border-emerald-100">
+            <span className="text-[11px] font-bold text-emerald-900 uppercase">Cảnh sát khu vực</span>
+            <span className="font-black text-emerald-950">{stats.canhSatKhuVucCount}</span>
           </div>
         </div>
       </div>

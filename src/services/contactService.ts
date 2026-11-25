@@ -16,7 +16,7 @@ const LOCAL_STORAGE_KEY = 'mt_personnel_data';
 /**
  * Lấy toàn bộ danh sách nhân sự từ Supabase hoặc LocalStorage
  */
-export async function fetchAllPersonnel(): Promise<Personnel[]> {
+export async function fetchAllPersonnel(options?: { throwOnError?: boolean }): Promise<Personnel[]> {
   const supabase = getSupabase();
   
   if (supabase) {
@@ -35,33 +35,53 @@ export async function fetchAllPersonnel(): Promise<Personnel[]> {
       if (data && data.length > 0) {
         console.log(`[ContactService] Đã tải thành công ${data.length} bản ghi nhân sự.`);
         // Map trường từ snake_case của database sang camelCase của frontend
-        const mappedData: Personnel[] = data.map((item: any) => ({
-          id: item.id || `p-${item.stt || Math.random()}`,
-          stt: item.stt || 0,
-          khuPho: item.khu_pho || item.khuPho || '',
-          hoTen: item.ho_ten || item.hoTen || '',
-          nam_sinh: item.nam_sinh || item.namSinh || '',
-          namSinhNam: item.nam_sinh_nam || item.namSinhNam || '',
-          namSinhNu: item.nam_sinh_nu || item.namSinhNu || '',
-          gender: item.gioi_tinh || item.gender || (item.nam_sinh_nam ? 'Nam' : item.nam_sinh_nu ? 'Nữ' : ''),
-          birthYear: item.nam_sinh_nam || item.nam_sinh_nu || item.birth_year || '',
-          chucDanhMatTran: item.chuc_danh_mat_tran || item.chucDanhMatTran || 'Thành viên',
-          chucDanhKhac: item.chuc_danh_khac || item.chucDanhKhac || '',
-          diaChi: item.dia_chi || item.diaChi || '',
-          soDienThoai: item.so_dien_thoai || item.soDienThoai || '',
-          isCapUy: item.is_cap_uy ?? item.isCapUy ?? false,
-          ghiChu: item.ghi_chu || item.ghiChu || '',
-          dataWarning: item.data_warning || item.dataWarning || '',
-        }));
+        const mappedData: Personnel[] = data.map((item: any) => {
+          const rawCdMatTran = String(item.chuc_danh_mat_tran || item.chucDanhMatTran || '').trim();
+          const rawCdKhac = String(item.chuc_danh_khac || item.chucDanhKhac || '').trim();
+          const cdKhacNorm = removeVietnameseTones(rawCdKhac).toLowerCase();
+          const isExtendedRoleInKhac =
+            !rawCdMatTran &&
+            (cdKhacNorm.includes('canh sat khu vuc') ||
+              cdKhacNorm.includes('cong an khu vuc') ||
+              /(^|[^a-z0-9])cskv([^a-z0-9]|$)/.test(cdKhacNorm) ||
+              cdKhacNorm.replace(/pho\s+bi\s+thu\s+chi\s+bo/g, '').includes('bi thu chi bo'));
+
+          return {
+            id: item.id || `p-${item.stt || Math.random()}`,
+            stt: item.stt || 0,
+            khuPho: item.khu_pho || item.khuPho || '',
+            hoTen: item.ho_ten || item.hoTen || '',
+            nam_sinh: item.nam_sinh || item.namSinh || '',
+            namSinhNam: item.nam_sinh_nam || item.namSinhNam || '',
+            namSinhNu: item.nam_sinh_nu || item.namSinhNu || '',
+            gender: item.gioi_tinh || item.gender || (item.nam_sinh_nam ? 'Nam' : item.nam_sinh_nu ? 'Nữ' : ''),
+            birthYear: item.nam_sinh_nam || item.nam_sinh_nu || item.birth_year || '',
+            chucDanhMatTran: rawCdMatTran || (isExtendedRoleInKhac ? '' : 'Thành viên'),
+            chucDanhKhac: rawCdKhac,
+            diaChi: item.dia_chi || item.diaChi || '',
+            soDienThoai: item.so_dien_thoai || item.soDienThoai || '',
+            isCapUy: item.is_cap_uy ?? item.isCapUy ?? false,
+            ghiChu: item.ghi_chu || item.ghiChu || '',
+            dataWarning: item.data_warning || item.dataWarning || '',
+          };
+        });
 
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(mappedData));
         return mappedData;
       } else {
         console.warn('[ContactService] Bảng danh-ba rỗng hoặc không có dữ liệu.');
+        if (options?.throwOnError) {
+          throw new Error('Không nhận được dữ liệu từ bảng danh-ba.');
+        }
       }
     } catch (err: any) {
       console.error('[ContactService] Exception khi fetch data:', err.message || err);
+      if (options?.throwOnError) {
+        throw err;
+      }
     }
+  } else if (options?.throwOnError) {
+    throw new Error('Chưa cấu hình kết nối Supabase.');
   }
 
   // Fallback: Đọc từ LocalStorage

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Header } from './components/Header';
 import { FilterBar } from './components/FilterBar';
@@ -20,6 +20,7 @@ import {
   fetchAllPersonnel,
   fetchAllHeadquarters,
   fetchAllRedSites,
+  isSupabaseConfigured,
   registerPushSubscriber,
   startNotificationBackgroundScheduler,
   VAPID_PUBLIC_KEY,
@@ -28,8 +29,21 @@ import {
 
 import { Personnel, FilterState, SyncStatus, Headquarters, RedSite, TabType } from './types';
 import { INITIAL_PERSONNEL_DATA, BAN_THUONG_TRUC_DATA, ADMINISTRATIVE_HEADQUARTERS, INITIAL_RED_SITES_DATA } from './data/initialData';
-import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isThanhVien, isPartyOfficial, removeVietnameseTones } from './utils/helpers';
-import { Grid, Table, Plus, Download, RefreshCw, Database, MapPin, Users, Landmark, FileSpreadsheet, RotateCcw, Mail, BarChart3, Bell } from 'lucide-react';
+import {
+  isBanThuongTruc,
+  isChuyenVien,
+  isKeyLeader,
+  isDeputyLeader,
+  isThanhVien,
+  isPartyOfficial,
+  isBiThuChiBo,
+  isCanhSatKhuVuc,
+  isExtendedContact,
+  matchesSearchQuery,
+  getKhuPhoNumber,
+  removeVietnameseTones,
+} from './utils/helpers';
+import { Grid, Table, Plus, Download, RefreshCw, Database, MapPin, Users, Landmark, FileSpreadsheet, RotateCcw, Mail, BarChart3, Bell, CheckCircle2, AlertTriangle, Info, X } from 'lucide-react';
 
 export default function App() {
   // --- Persistent Local & Google Sheet Data State ---
@@ -55,6 +69,14 @@ export default function App() {
       isLoading: false,
     };
   });
+
+  // Theo dõi các chỉnh sửa cục bộ chưa lưu lên Supabase để nút Làm mới không ghi đè
+  const unsavedLocalEditsRef = useRef<Map<string, Personnel>>(new Map());
+  const refreshDismissTimerRef = useRef<number | null>(null);
+  const [refreshFeedback, setRefreshFeedback] = useState<{
+    status: 'loading' | 'success' | 'unchanged' | 'fallback' | 'error';
+    message: string;
+  } | null>(null);
 
   // Save to localStorage whenever data changes
   useEffect(() => {
@@ -289,6 +311,14 @@ export default function App() {
         if (redSites && redSites.length > 0) {
           setRedSitesList(redSites);
         }
+
+        if (!isSupabaseConfigured()) {
+          const fallbackCount = personnel && personnel.length > 0 ? personnel.length : personnelList.length;
+          setRefreshFeedback({
+            status: 'fallback',
+            message: `Chưa cấu hình kết nối Supabase – đang sử dụng dữ liệu dự phòng (${fallbackCount} liên hệ).`,
+          });
+        }
       } catch (error) {
         console.error('[App] Lỗi khi đồng bộ dữ liệu từ Supabase:', error);
       } finally {
@@ -297,7 +327,148 @@ export default function App() {
     };
 
     loadAllData();
+    return () => {
+      if (refreshDismissTimerRef.current) {
+        window.clearTimeout(refreshDismissTimerRef.current);
+      }
+    };
   }, []);
+
+  // Làm mới danh bạ từ Supabase an toàn: hiển thị rõ trạng thái đang tải, thành công, không thay đổi, thiếu cấu hình hoặc thất bại
+  const handleRefreshData = async () => {
+    if (refreshDismissTimerRef.current) {
+      window.clearTimeout(refreshDismissTimerRef.current);
+      refreshDismissTimerRef.current = null;
+    }
+
+    if (!isSupabaseConfigured()) {
+      const msg = `Chưa cấu hình kết nối Supabase – đang sử dụng dữ liệu dự phòng (${personnelList.length} liên hệ).`;
+      setSyncStatus((prev) => ({
+        ...prev,
+        isLoading: false,
+        statusMessage: msg,
+      }));
+      setRefreshFeedback({
+        status: 'fallback',
+        message: msg,
+      });
+      return;
+    }
+
+    setSyncStatus((prev) => ({
+      ...prev,
+      isLoading: true,
+      statusMessage: 'Đang tải lại danh bạ mới nhất từ Supabase...',
+    }));
+    setRefreshFeedback({
+      status: 'loading',
+      message: 'Đang tải lại danh bạ mới nhất từ Supabase...',
+    });
+
+    const getPersonnelFingerprint = (list: Personnel[]) =>
+      JSON.stringify(
+        list.map((p) => [
+          String(p.id),
+          p.hoTen || '',
+          p.khuPho || '',
+          p.chucDanhMatTran || '',
+          p.chucDanhKhac || '',
+          p.soDienThoai || '',
+          p.gender || '',
+          p.birthYear || '',
+          p.diaChi || '',
+        ])
+      );
+
+    try {
+      const [personnelRes, headquartersRes, redSitesRes] = await Promise.allSettled([
+        fetchAllPersonnel({ throwOnError: true }),
+        fetchAllHeadquarters(),
+        fetchAllRedSites(),
+      ]);
+
+      if (personnelRes.status === 'fulfilled' && Array.isArray(personnelRes.value) && personnelRes.value.length > 0) {
+        let nextPersonnel = personnelRes.value;
+        const unsavedCount = unsavedLocalEditsRef.current.size;
+
+        // Bảo toàn các bản ghi chỉnh sửa/thêm mới cục bộ chưa được ghi lên Supabase
+        if (unsavedCount > 0) {
+          const mergedMap = new Map<string, Personnel>();
+          nextPersonnel.forEach((item) => mergedMap.set(String(item.id), item));
+          const extraUnsaved: Personnel[] = [];
+          unsavedLocalEditsRef.current.forEach((localItem, localId) => {
+            if (mergedMap.has(localId)) {
+              mergedMap.set(localId, localItem);
+            } else {
+              extraUnsaved.push(localItem);
+            }
+          });
+          nextPersonnel = [...extraUnsaved, ...Array.from(mergedMap.values())];
+        }
+
+        const isUnchanged = getPersonnelFingerprint(personnelList) === getPersonnelFingerprint(nextPersonnel);
+
+        setPersonnelList(nextPersonnel);
+
+        if (headquartersRes.status === 'fulfilled' && Array.isArray(headquartersRes.value) && headquartersRes.value.length > 0) {
+          setHeadquartersList(headquartersRes.value);
+        }
+        if (redSitesRes.status === 'fulfilled' && Array.isArray(redSitesRes.value) && redSitesRes.value.length > 0) {
+          setRedSitesList(redSitesRes.value);
+        }
+
+        const timeString = new Date().toLocaleTimeString('vi-VN');
+        const unsavedNote = unsavedCount > 0 ? ` (đã giữ ${unsavedCount} chỉnh sửa cục bộ chưa lưu)` : '';
+        const msg = isUnchanged
+          ? `Đã kiểm tra Supabase lúc ${timeString}: Dữ liệu không thay đổi (${nextPersonnel.length} liên hệ)${unsavedNote}.`
+          : `Đồng bộ Supabase thành công lúc ${timeString}: Đã tải ${nextPersonnel.length} liên hệ${unsavedNote}.`;
+
+        setSyncStatus((prev) => ({
+          ...prev,
+          lastSynced: timeString,
+          statusMessage: msg,
+          isLoading: false,
+        }));
+        setRefreshFeedback({
+          status: isUnchanged ? 'unchanged' : 'success',
+          message: msg,
+        });
+
+        refreshDismissTimerRef.current = window.setTimeout(() => {
+          setRefreshFeedback((current) =>
+            current && (current.status === 'success' || current.status === 'unchanged') ? null : current
+          );
+        }, 7000);
+      } else {
+        const reason =
+          personnelRes.status === 'rejected' && personnelRes.reason?.message
+            ? personnelRes.reason.message
+            : 'không nhận được phản hồi hợp lệ';
+        const msg = `Đồng bộ Supabase thất bại (${reason}). Đang giữ nguyên ${personnelList.length} liên hệ từ dữ liệu dự phòng.`;
+        setSyncStatus((prev) => ({
+          ...prev,
+          isLoading: false,
+          statusMessage: msg,
+        }));
+        setRefreshFeedback({
+          status: 'error',
+          message: msg,
+        });
+      }
+    } catch (error: any) {
+      console.error('[App] Lỗi khi làm mới dữ liệu từ Supabase:', error);
+      const msg = `Đồng bộ Supabase thất bại (${error?.message || 'lỗi mạng'}). Đang giữ nguyên ${personnelList.length} liên hệ từ dữ liệu dự phòng.`;
+      setSyncStatus((prev) => ({
+        ...prev,
+        isLoading: false,
+        statusMessage: msg,
+      }));
+      setRefreshFeedback({
+        status: 'error',
+        message: msg,
+      });
+    }
+  };
 
   // --- Deep Link Handling (?kp=...&nganh=...&tab=...) ---
   useEffect(() => {
@@ -416,16 +587,9 @@ export default function App() {
         if (!isCV) return false;
 
         // Bỏ qua điều kiện lọc Khu phố/Ngành đoàn thể (không ép khu_pho !== null)
-        // Nếu có tìm kiếm thì lọc tiếp theo ô tìm kiếm
-        if (filters.searchQuery.trim()) {
-          const rawQ = filters.searchQuery.trim();
-          const query = removeVietnameseTones(rawQ).toLowerCase();
-          const nameClean = removeVietnameseTones(p.hoTen).toLowerCase();
-          const phoneClean = String(p.soDienThoai || '').replace(/\D/g, '');
-          const queryDigits = query.replace(/\D/g, '');
-          const matchName = nameClean.includes(query);
-          const matchPhone = queryDigits.length >= 3 && phoneClean.includes(queryDigits);
-          if (!matchName && !matchPhone) return false;
+        // Nếu có tìm kiếm thì lọc tiếp theo ô tìm kiếm chuẩn hóa
+        if (filters.searchQuery.trim() && !matchesSearchQuery(p, filters.searchQuery)) {
+          return false;
         }
 
         return true;
@@ -437,54 +601,16 @@ export default function App() {
         if (!isBanThuongTruc(p)) return false;
 
         // Bỏ qua điều kiện lọc Khu phố (không ép khu_pho !== null để hiện đủ 5 đồng chí Thường trực)
-        if (filters.searchQuery.trim()) {
-          const rawQ = filters.searchQuery.trim();
-          const query = removeVietnameseTones(rawQ).toLowerCase();
-          const nameClean = removeVietnameseTones(p.hoTen).toLowerCase();
-          const phoneClean = String(p.soDienThoai || '').replace(/\D/g, '');
-          const queryDigits = query.replace(/\D/g, '');
-          const matchName = nameClean.includes(query);
-          const matchPhone = queryDigits.length >= 3 && phoneClean.includes(queryDigits);
-          if (!matchName && !matchPhone) return false;
+        if (filters.searchQuery.trim() && !matchesSearchQuery(p, filters.searchQuery)) {
+          return false;
         }
 
         return true;
       }
 
-      // 1. Nếu ô tìm kiếm có chữ -> CHỈ tìm theo Họ Tên, Số Điện Thoại hoặc Viết tắt Khu Phố
-      if (filters.searchQuery.trim()) {
-        const rawQ = filters.searchQuery.trim();
-        const query = removeVietnameseTones(rawQ).toLowerCase();
-        
-        // a. TÌM THEO HỌ TÊN (So sánh chính xác từng từ độc lập)
-        const nameClean = removeVietnameseTones(p.hoTen).toLowerCase();
-        const nameWords = nameClean.split(/\s+/).filter(Boolean);
-        const matchName = nameWords.some(word => {
-          if (word === query) return true;
-          if (word.startsWith(query)) {
-            if (query === 'huy' && word === 'huynh') return false;
-            return true;
-          }
-          return false;
-        });
-
-        // b. TÌM THEO SỐ ĐIỆN THOẠI
-        const phoneClean = String(p.soDienThoai || '').replace(/\D/g, '');
-        const queryDigits = query.replace(/\D/g, '');
-        const matchPhone = queryDigits.length >= 3 && phoneClean.includes(queryDigits);
-
-        // c. TÌM THEO VIẾT TẮT KHU PHỐ
-        const kpMatch = query.match(/^kp\s*0?(\d+)$/);
-        let matchKhuPho = false;
-        if (kpMatch) {
-          const kpNum = kpMatch[1];
-          const pKP = String(p.khuPho || '').replace(/\D/g, '');
-          matchKhuPho = pKP === kpNum;
-        }
-
-        if (!matchName && !matchPhone && !matchKhuPho) {
-          return false;
-        }
+      // 1. Tìm kiếm đa tiêu chí: Họ tên đầy đủ, họ tên không dấu, SĐT, Khu phố và Chức danh
+      if (filters.searchQuery.trim() && !matchesSearchQuery(p, filters.searchQuery)) {
+        return false;
       }
 
       // 2. Khu Phố / Đơn vị
@@ -512,10 +638,14 @@ export default function App() {
         return false;
       }
 
-      // 6. Ngành / Đoàn thể
+      // 6. Ngành / Đoàn thể / Nhóm liên hệ mở rộng
       if (filters.selectedDoanThe !== 'ALL') {
         if (filters.selectedDoanThe === 'BAN_THUONG_TRUC') {
           if (!isBanThuongTruc(p)) return false;
+        } else if (filters.selectedDoanThe === 'BI_THU_CHI_BO') {
+          if (!isBiThuChiBo(p)) return false;
+        } else if (filters.selectedDoanThe === 'CANH_SAT_KHU_VUC') {
+          if (!isCanhSatKhuVuc(p)) return false;
         } else {
           const other = removeVietnameseTones(p.chucDanhKhac || '').toLowerCase();
           
@@ -533,7 +663,8 @@ export default function App() {
             if (!keywords.some(kw => other.includes(kw))) return false;
           } else {
             const target = removeVietnameseTones(String(filters.selectedDoanThe || '').toLowerCase());
-            if (!other.includes(target)) return false;
+            const combinedRoles = removeVietnameseTones(`${p.chucDanhMatTran || ''} ${p.chucDanhKhac || ''}`).toLowerCase();
+            if (!combinedRoles.includes(target)) return false;
           }
         }
       }
@@ -545,20 +676,26 @@ export default function App() {
         if (isChuyenVien(person)) return 1;
         if (isKeyLeader(person)) return 2;
         if (isDeputyLeader(person)) return 3;
-        return 4;
+        if (!isExtendedContact(person)) return 4;
+        if (isBiThuChiBo(person)) return 5;
+        if (isCanhSatKhuVuc(person)) return 6;
+        return 7;
       };
       const roleDiff = getRolePriority(a) - getRolePriority(b);
       if (roleDiff !== 0) return roleDiff;
 
       const sttA = Number(a.stt) || 0;
       const sttB = Number(b.stt) || 0;
-      return sttA - sttB;
+      if (sttA !== sttB) return sttA - sttB;
+
+      return getKhuPhoNumber(a.khuPho) - getKhuPhoNumber(b.khuPho);
     });
   }, [personnelList, filters]);
 
   // Handle Add/Edit Personnel
   const handleSavePersonnel = (person: Personnel) => {
     let isUpdate = false;
+    unsavedLocalEditsRef.current.set(String(person.id), person);
     setPersonnelList((prev) => {
       const existsIndex = prev.findIndex((p) => p.id === person.id);
       if (existsIndex >= 0) {
@@ -647,7 +784,7 @@ export default function App() {
         <Header
           syncStatus={syncStatus}
           onOpenAppsScriptModal={() => setIsAppsScriptModalOpen(true)}
-          onRefreshData={() => fetchFromGoogleSheet()}
+          onRefreshData={handleRefreshData}
           onOpenFeedback={() => setActiveTab('FEEDBACK')}
           onOpenNotification={() => {
             if (isNotificationGranted) {
@@ -667,6 +804,41 @@ export default function App() {
         <div className="bg-indigo-50 border-b border-indigo-100 py-2 px-4 flex items-center justify-center gap-3">
           <RefreshCw className="w-4 h-4 text-indigo-600 animate-spin" />
           <span className="text-xs font-medium text-indigo-700">Đang đồng bộ dữ liệu từ hệ thống trung tâm...</span>
+        </div>
+      )}
+
+      {activeTab === 'LIST' && !isInitialLoading && refreshFeedback && (
+        <div
+          role="status"
+          className={`border-b py-2 px-4 flex items-center justify-center gap-2.5 text-xs font-medium ${
+            refreshFeedback.status === 'loading'
+              ? 'bg-indigo-50 border-indigo-200 text-indigo-800'
+              : refreshFeedback.status === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : refreshFeedback.status === 'unchanged'
+              ? 'bg-sky-50 border-sky-200 text-sky-900'
+              : refreshFeedback.status === 'fallback'
+              ? 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-red-50 border-red-200 text-red-900'
+          }`}
+        >
+          {refreshFeedback.status === 'loading' && <RefreshCw className="w-4 h-4 shrink-0 animate-spin text-indigo-600" />}
+          {refreshFeedback.status === 'success' && <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />}
+          {refreshFeedback.status === 'unchanged' && <Info className="w-4 h-4 shrink-0 text-sky-600" />}
+          {(refreshFeedback.status === 'fallback' || refreshFeedback.status === 'error') && (
+            <AlertTriangle className={`w-4 h-4 shrink-0 ${refreshFeedback.status === 'fallback' ? 'text-amber-600' : 'text-red-600'}`} />
+          )}
+          <span className="text-center">{refreshFeedback.message}</span>
+          {refreshFeedback.status !== 'loading' && (
+            <button
+              onClick={() => setRefreshFeedback(null)}
+              className="p-0.5 rounded hover:bg-black/5 transition-colors cursor-pointer"
+              aria-label="Đóng thông báo trạng thái"
+              title="Đóng"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
 
@@ -696,6 +868,10 @@ export default function App() {
                 ? 'CHUYEN_VIEN'
                 : filters.selectedDoanThe === 'BAN_THUONG_TRUC'
                 ? 'BTT'
+                : filters.selectedDoanThe === 'BI_THU_CHI_BO'
+                ? 'BI_THU_CHI_BO'
+                : filters.selectedDoanThe === 'CANH_SAT_KHU_VUC'
+                ? 'CANH_SAT_KHU_VUC'
                 : filters.selectedChucDanh === 'Trưởng ban'
                 ? 'TRUONG_BAN'
                 : filters.selectedChucDanh === 'Phó Trưởng ban'
@@ -751,6 +927,24 @@ export default function App() {
                   selectedDoanThe: 'ALL',
                   selectedChucDanh: 'ALL',
                   onlyCapUy: !prev.onlyCapUy,
+                }));
+              } else if (type === 'BI_THU_CHI_BO') {
+                setFilters(prev => ({
+                  ...prev,
+                  searchQuery: '',
+                  selectedKhuPho: 'ALL',
+                  selectedDoanThe: prev.selectedDoanThe === 'BI_THU_CHI_BO' ? 'ALL' : 'BI_THU_CHI_BO',
+                  selectedChucDanh: 'ALL',
+                  onlyCapUy: false,
+                }));
+              } else if (type === 'CANH_SAT_KHU_VUC') {
+                setFilters(prev => ({
+                  ...prev,
+                  searchQuery: '',
+                  selectedKhuPho: 'ALL',
+                  selectedDoanThe: prev.selectedDoanThe === 'CANH_SAT_KHU_VUC' ? 'ALL' : 'CANH_SAT_KHU_VUC',
+                  selectedChucDanh: 'ALL',
+                  onlyCapUy: false,
                 }));
               }
             }}

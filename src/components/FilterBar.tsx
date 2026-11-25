@@ -34,18 +34,20 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   availableKhuPhoList = [],
   personnelList = [],
 }) => {
-  // Tạo danh sách Ngành/Đoàn thể động dựa trên dữ liệu hiện có (loại bỏ BTT, Công an, Quân sự)
+  // Tạo danh sách Ngành/Đoàn thể động dựa trên dữ liệu hiện có kèm 2 nhóm liên hệ mở rộng
   const dynamicNganhOptions = useMemo(() => {
-    // Chỉ lấy các ngành có ít nhất 1 người trong dữ liệu hiện tại
+    // Chỉ lấy các ngành đoàn thể có ít nhất 1 người trong dữ liệu hiện tại
     const activeOptions = ORGANIZATION_KEYWORDS.filter(org => {
       return personnelList.some(p => {
         const cdk = removeVietnameseTones(p.chucDanhKhac || '').toLowerCase();
-        return org.keywords.some(kw => removeVietnameseTones(kw).toLowerCase().includes(cdk) || cdk.includes(removeVietnameseTones(kw).toLowerCase()));
+        return cdk !== '' && org.keywords.some(kw => cdk.includes(removeVietnameseTones(kw).toLowerCase()));
       });
     });
 
     return [
-      { value: 'ALL', label: 'Tất cả Ngành' },
+      { value: 'ALL', label: 'Tất cả Ngành / Nhóm' },
+      { value: 'BI_THU_CHI_BO', label: 'Bí thư Chi bộ' },
+      { value: 'CANH_SAT_KHU_VUC', label: 'Cảnh sát khu vực' },
       ...activeOptions
     ];
   }, [personnelList]);
@@ -120,9 +122,9 @@ export const FilterBar: React.FC<FilterBarProps> = ({
           </select>
         </div>
 
-        {/* Ngành Filter */}
+        {/* Ngành / Nhóm liên hệ Filter */}
         <div className="flex flex-col gap-1">
-          <label className="text-[10px] font-bold text-slate-500 uppercase px-1 tracking-wider">Ngành / Đoàn thể</label>
+          <label className="text-[10px] font-bold text-slate-500 uppercase px-1 tracking-wider">Ngành / Nhóm liên hệ</label>
           <select
             value={filters.selectedDoanThe}
             onChange={(e) => onFilterChange({ selectedDoanThe: e.target.value })}
