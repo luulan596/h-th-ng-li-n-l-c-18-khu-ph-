@@ -26,6 +26,7 @@ import {
   VAPID_PUBLIC_KEY,
   urlBase64ToUint8Array
 } from './services';
+import { UNSAVED_LOCAL_EDITS_KEY } from './services/contactService';
 
 import { Personnel, FilterState, SyncStatus, Headquarters, RedSite, TabType } from './types';
 import { INITIAL_PERSONNEL_DATA, BAN_THUONG_TRUC_DATA, ADMINISTRATIVE_HEADQUARTERS, INITIAL_RED_SITES_DATA } from './data/initialData';
@@ -70,17 +71,107 @@ export default function App() {
     };
   });
 
-  // Theo dõi các chỉnh sửa cục bộ chưa lưu lên Supabase để nút Làm mới không ghi đè
-  const unsavedLocalEditsRef = useRef<Map<string, Personnel>>(new Map());
+  const readPersistedUnsavedLocalState = () => {
+    const upserts = new Map<string, Personnel>();
+    const deletedIds = new Set<string>();
+    try {
+      const raw = localStorage.getItem(UNSAVED_LOCAL_EDITS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.upserts && typeof parsed.upserts === 'object') {
+          Object.entries(parsed.upserts).forEach(([id, item]) => {
+            if (item && typeof item === 'object') {
+              upserts.set(String(id), item as Personnel);
+            }
+          });
+        }
+        if (Array.isArray(parsed?.deletedIds)) {
+          parsed.deletedIds.forEach((id: any) => {
+            if (id !== null && id !== undefined && String(id) !== '') {
+              deletedIds.add(String(id));
+            }
+          });
+        }
+      }
+    } catch {
+      /* ignore corrupted local edits cache */
+    }
+    return { upserts, deletedIds };
+  };
+
+  // Theo dõi các chỉnh sửa/xóa cục bộ chưa lưu lên Supabase (được lưu bền vững vào localStorage để không mất khi F5/Làm mới)
+  const initialUnsavedState = useMemo(() => readPersistedUnsavedLocalState(), []);
+  const unsavedLocalEditsRef = useRef<Map<string, Personnel>>(initialUnsavedState.upserts);
+  const unsavedLocalDeletesRef = useRef<Set<string>>(initialUnsavedState.deletedIds);
+  const isRefreshingRef = useRef<boolean>(false);
+  const fetchSequenceRef = useRef<number>(0);
+  const isMountedRef = useRef<boolean>(true);
+  const personnelListRef = useRef<Personnel[]>(personnelList);
   const refreshDismissTimerRef = useRef<number | null>(null);
   const [refreshFeedback, setRefreshFeedback] = useState<{
     status: 'loading' | 'success' | 'unchanged' | 'fallback' | 'error';
     message: string;
   } | null>(null);
 
-  // Save to localStorage whenever data changes
+  const persistUnsavedLocalState = () => {
+    try {
+      const upsertsCount = unsavedLocalEditsRef.current.size;
+      const deletesCount = unsavedLocalDeletesRef.current.size;
+      if (upsertsCount === 0 && deletesCount === 0) {
+        localStorage.removeItem(UNSAVED_LOCAL_EDITS_KEY);
+        return;
+      }
+      const payload = {
+        upserts: Object.fromEntries(unsavedLocalEditsRef.current.entries()),
+        deletedIds: Array.from(unsavedLocalDeletesRef.current.values()),
+      };
+      localStorage.setItem(UNSAVED_LOCAL_EDITS_KEY, JSON.stringify(payload));
+    } catch (err) {
+      console.warn('[App] Không thể lưu trạng thái chỉnh sửa cục bộ:', err);
+    }
+  };
+
+  const mergeRemoteWithUnsavedLocal = (remoteList: Personnel[]) => {
+    const upserts = unsavedLocalEditsRef.current;
+    const deletedIds = unsavedLocalDeletesRef.current;
+    const unsavedCount = upserts.size + deletedIds.size;
+
+    if (unsavedCount === 0) {
+      return { merged: remoteList, unsavedCount: 0 };
+    }
+
+    const mergedMap = new Map<string, Personnel>();
+    remoteList.forEach((item) => {
+      const id = String(item.id);
+      if (deletedIds.has(id) && !upserts.has(id)) {
+        return;
+      }
+      mergedMap.set(id, item);
+    });
+
+    const extraUnsaved: Personnel[] = [];
+    upserts.forEach((localItem, localId) => {
+      if (mergedMap.has(localId)) {
+        mergedMap.set(localId, localItem);
+      } else {
+        extraUnsaved.push(localItem);
+      }
+    });
+
+    return {
+      merged: [...extraUnsaved, ...Array.from(mergedMap.values())],
+      unsavedCount,
+    };
+  };
+
+  // Save to localStorage whenever data changes (chỉ ghi sau khi state đã ghép chỉnh sửa cục bộ)
   useEffect(() => {
-    localStorage.setItem('mt_personnel_data', JSON.stringify(personnelList));
+    personnelListRef.current = personnelList;
+    try {
+      localStorage.setItem('mt_personnel_data', JSON.stringify(personnelList));
+    } catch (err) {
+      console.warn('[App] Không thể lưu danh bạ vào localStorage:', err);
+    }
   }, [personnelList]);
 
   // --- UI View States ---
@@ -292,18 +383,32 @@ export default function App() {
 
   // --- Initial Data Fetch from Supabase ---
   useEffect(() => {
+    isMountedRef.current = true;
     const loadAllData = async () => {
+      const requestSeq = ++fetchSequenceRef.current;
       setIsInitialLoading(true);
       try {
-        // Fetch in parallel for better performance
+        // Fetch in parallel for better performance; không để contactService ghi đè localStorage trước khi ghép chỉnh sửa cục bộ
         const [personnel, headquarters, redSites] = await Promise.all([
-          fetchAllPersonnel(),
+          fetchAllPersonnel({ skipLocalStorageWrite: true }),
           fetchAllHeadquarters(),
           fetchAllRedSites()
         ]);
 
+        // Bỏ qua phản hồi cũ nếu đã có yêu cầu Làm mới mới hơn hoặc component đã unmount
+        if (requestSeq !== fetchSequenceRef.current || !isMountedRef.current) {
+          return;
+        }
+
+        let finalCount = personnelListRef.current.length;
         if (personnel && personnel.length > 0) {
-          setPersonnelList(personnel);
+          const { merged } = mergeRemoteWithUnsavedLocal(personnel);
+          finalCount = merged.length;
+          personnelListRef.current = merged;
+          setPersonnelList(merged);
+          try {
+            localStorage.setItem('mt_personnel_data', JSON.stringify(merged));
+          } catch { /* ignore */ }
         }
         if (headquarters && headquarters.length > 0) {
           setHeadquartersList(headquarters);
@@ -313,36 +418,45 @@ export default function App() {
         }
 
         if (!isSupabaseConfigured()) {
-          const fallbackCount = personnel && personnel.length > 0 ? personnel.length : personnelList.length;
           setRefreshFeedback({
             status: 'fallback',
-            message: `Chưa cấu hình kết nối Supabase – đang sử dụng dữ liệu dự phòng (${fallbackCount} liên hệ).`,
+            message: `Chưa cấu hình kết nối Supabase – đang sử dụng dữ liệu dự phòng (${finalCount} liên hệ).`,
           });
         }
       } catch (error) {
-        console.error('[App] Lỗi khi đồng bộ dữ liệu từ Supabase:', error);
+        if (requestSeq === fetchSequenceRef.current && isMountedRef.current) {
+          console.error('[App] Lỗi khi đồng bộ dữ liệu từ Supabase:', error);
+        }
       } finally {
-        setIsInitialLoading(false);
+        if (requestSeq === fetchSequenceRef.current && isMountedRef.current) {
+          setIsInitialLoading(false);
+        }
       }
     };
 
     loadAllData();
     return () => {
+      isMountedRef.current = false;
       if (refreshDismissTimerRef.current) {
         window.clearTimeout(refreshDismissTimerRef.current);
       }
     };
   }, []);
 
-  // Làm mới danh bạ từ Supabase an toàn: hiển thị rõ trạng thái đang tải, thành công, không thay đổi, thiếu cấu hình hoặc thất bại
+  // Làm mới danh bạ từ Supabase an toàn: chống bấm chồng yêu cầu, chống phản hồi cũ ghi đè, ghép chỉnh sửa cục bộ trước khi lưu localStorage
   const handleRefreshData = async () => {
+    // Khóa đồng bộ tức thì (tránh 2 lần bấm liên tiếp trước khi React kịp render trạng thái disabled)
+    if (isRefreshingRef.current) {
+      return;
+    }
+
     if (refreshDismissTimerRef.current) {
       window.clearTimeout(refreshDismissTimerRef.current);
       refreshDismissTimerRef.current = null;
     }
 
     if (!isSupabaseConfigured()) {
-      const msg = `Chưa cấu hình kết nối Supabase – đang sử dụng dữ liệu dự phòng (${personnelList.length} liên hệ).`;
+      const msg = `Chưa cấu hình kết nối Supabase – đang sử dụng dữ liệu dự phòng (${personnelListRef.current.length} liên hệ).`;
       setSyncStatus((prev) => ({
         ...prev,
         isLoading: false,
@@ -354,6 +468,9 @@ export default function App() {
       });
       return;
     }
+
+    isRefreshingRef.current = true;
+    const requestSeq = ++fetchSequenceRef.current;
 
     setSyncStatus((prev) => ({
       ...prev,
@@ -382,33 +499,26 @@ export default function App() {
 
     try {
       const [personnelRes, headquartersRes, redSitesRes] = await Promise.allSettled([
-        fetchAllPersonnel({ throwOnError: true }),
+        fetchAllPersonnel({ throwOnError: true, skipLocalStorageWrite: true }),
         fetchAllHeadquarters(),
         fetchAllRedSites(),
       ]);
 
+      // Nếu đã có yêu cầu mới hơn hoặc component đã unmount -> bỏ qua phản hồi cũ
+      if (requestSeq !== fetchSequenceRef.current || !isMountedRef.current) {
+        return;
+      }
+
       if (personnelRes.status === 'fulfilled' && Array.isArray(personnelRes.value) && personnelRes.value.length > 0) {
-        let nextPersonnel = personnelRes.value;
-        const unsavedCount = unsavedLocalEditsRef.current.size;
+        // Ghép toàn bộ chỉnh sửa/xóa cục bộ chưa lưu TRƯỚC KHI cập nhật state và ghi localStorage
+        const { merged: nextPersonnel, unsavedCount } = mergeRemoteWithUnsavedLocal(personnelRes.value);
+        const isUnchanged = getPersonnelFingerprint(personnelListRef.current) === getPersonnelFingerprint(nextPersonnel);
 
-        // Bảo toàn các bản ghi chỉnh sửa/thêm mới cục bộ chưa được ghi lên Supabase
-        if (unsavedCount > 0) {
-          const mergedMap = new Map<string, Personnel>();
-          nextPersonnel.forEach((item) => mergedMap.set(String(item.id), item));
-          const extraUnsaved: Personnel[] = [];
-          unsavedLocalEditsRef.current.forEach((localItem, localId) => {
-            if (mergedMap.has(localId)) {
-              mergedMap.set(localId, localItem);
-            } else {
-              extraUnsaved.push(localItem);
-            }
-          });
-          nextPersonnel = [...extraUnsaved, ...Array.from(mergedMap.values())];
-        }
-
-        const isUnchanged = getPersonnelFingerprint(personnelList) === getPersonnelFingerprint(nextPersonnel);
-
+        personnelListRef.current = nextPersonnel;
         setPersonnelList(nextPersonnel);
+        try {
+          localStorage.setItem('mt_personnel_data', JSON.stringify(nextPersonnel));
+        } catch { /* ignore */ }
 
         if (headquartersRes.status === 'fulfilled' && Array.isArray(headquartersRes.value) && headquartersRes.value.length > 0) {
           setHeadquartersList(headquartersRes.value);
@@ -418,7 +528,7 @@ export default function App() {
         }
 
         const timeString = new Date().toLocaleTimeString('vi-VN');
-        const unsavedNote = unsavedCount > 0 ? ` (đã giữ ${unsavedCount} chỉnh sửa cục bộ chưa lưu)` : '';
+        const unsavedNote = unsavedCount > 0 ? ` (đã giữ ${unsavedCount} thay đổi cục bộ chưa lưu)` : '';
         const msg = isUnchanged
           ? `Đã kiểm tra Supabase lúc ${timeString}: Dữ liệu không thay đổi (${nextPersonnel.length} liên hệ)${unsavedNote}.`
           : `Đồng bộ Supabase thành công lúc ${timeString}: Đã tải ${nextPersonnel.length} liên hệ${unsavedNote}.`;
@@ -444,7 +554,7 @@ export default function App() {
           personnelRes.status === 'rejected' && personnelRes.reason?.message
             ? personnelRes.reason.message
             : 'không nhận được phản hồi hợp lệ';
-        const msg = `Đồng bộ Supabase thất bại (${reason}). Đang giữ nguyên ${personnelList.length} liên hệ từ dữ liệu dự phòng.`;
+        const msg = `Đồng bộ Supabase thất bại (${reason}). Đang giữ nguyên ${personnelListRef.current.length} liên hệ từ dữ liệu dự phòng.`;
         setSyncStatus((prev) => ({
           ...prev,
           isLoading: false,
@@ -456,8 +566,11 @@ export default function App() {
         });
       }
     } catch (error: any) {
+      if (requestSeq !== fetchSequenceRef.current || !isMountedRef.current) {
+        return;
+      }
       console.error('[App] Lỗi khi làm mới dữ liệu từ Supabase:', error);
-      const msg = `Đồng bộ Supabase thất bại (${error?.message || 'lỗi mạng'}). Đang giữ nguyên ${personnelList.length} liên hệ từ dữ liệu dự phòng.`;
+      const msg = `Đồng bộ Supabase thất bại (${error?.message || 'lỗi mạng'}). Đang giữ nguyên ${personnelListRef.current.length} liên hệ từ dữ liệu dự phòng.`;
       setSyncStatus((prev) => ({
         ...prev,
         isLoading: false,
@@ -467,6 +580,8 @@ export default function App() {
         status: 'error',
         message: msg,
       });
+    } finally {
+      isRefreshingRef.current = false;
     }
   };
 
@@ -498,15 +613,30 @@ export default function App() {
 
   const handleImportExcel = (newPersonnel: Personnel[], mode: 'replace' | 'append') => {
     if (mode === 'replace') {
+      unsavedLocalEditsRef.current.clear();
+      unsavedLocalDeletesRef.current.clear();
+      newPersonnel.forEach((p) => unsavedLocalEditsRef.current.set(String(p.id), p));
+      persistUnsavedLocalState();
       setPersonnelList(newPersonnel);
     } else {
+      newPersonnel.forEach((p) => {
+        const id = String(p.id);
+        unsavedLocalEditsRef.current.set(id, p);
+        unsavedLocalDeletesRef.current.delete(id);
+      });
+      persistUnsavedLocalState();
       setPersonnelList((prev) => [...prev, ...newPersonnel]);
     }
   };
 
   const handleResetToDefault = () => {
+    unsavedLocalEditsRef.current.clear();
+    unsavedLocalDeletesRef.current.clear();
+    persistUnsavedLocalState();
     setPersonnelList(INITIAL_PERSONNEL_DATA);
-    localStorage.setItem('mt_personnel_data', JSON.stringify(INITIAL_PERSONNEL_DATA));
+    try {
+      localStorage.setItem('mt_personnel_data', JSON.stringify(INITIAL_PERSONNEL_DATA));
+    } catch { /* ignore */ }
   };
 
   // Available Khu phố List - Chỉ hiển thị 18 khu phố, loại bỏ Ban Thường trực
@@ -523,14 +653,21 @@ export default function App() {
     const targetUrl = urlToUse || syncStatus.webAppUrl;
     if (!targetUrl) return;
 
+    const requestSeq = ++fetchSequenceRef.current;
     setSyncStatus((prev) => ({ ...prev, isLoading: true, statusMessage: 'Đang tải từ Google Sheet...' }));
 
     try {
       const response = await fetch(targetUrl);
       const result = await response.json();
 
+      if (requestSeq !== fetchSequenceRef.current || !isMountedRef.current) {
+        return;
+      }
+
       if (result && Array.isArray(result.data) && result.data.length > 0) {
-        setPersonnelList(result.data);
+        const { merged } = mergeRemoteWithUnsavedLocal(result.data);
+        personnelListRef.current = merged;
+        setPersonnelList(merged);
         const timeString = new Date().toLocaleTimeString('vi-VN');
         setSyncStatus({
           isConnected: true,
@@ -547,6 +684,9 @@ export default function App() {
         }));
       }
     } catch (err) {
+      if (requestSeq !== fetchSequenceRef.current || !isMountedRef.current) {
+        return;
+      }
       console.error('Fetch Google Sheet error:', err);
       setSyncStatus((prev) => ({
         ...prev,
@@ -695,7 +835,11 @@ export default function App() {
   // Handle Add/Edit Personnel
   const handleSavePersonnel = (person: Personnel) => {
     let isUpdate = false;
-    unsavedLocalEditsRef.current.set(String(person.id), person);
+    const personId = String(person.id);
+    unsavedLocalEditsRef.current.set(personId, person);
+    unsavedLocalDeletesRef.current.delete(personId);
+    persistUnsavedLocalState();
+
     setPersonnelList((prev) => {
       const existsIndex = prev.findIndex((p) => p.id === person.id);
       if (existsIndex >= 0) {
@@ -719,6 +863,11 @@ export default function App() {
 
   // Handle Delete Personnel
   const handleDeletePersonnel = (person: Personnel) => {
+    const personId = String(person.id);
+    unsavedLocalEditsRef.current.delete(personId);
+    unsavedLocalDeletesRef.current.add(personId);
+    persistUnsavedLocalState();
+
     setPersonnelList((prev) => prev.filter((p) => p.id !== person.id));
 
     if (syncStatus.webAppUrl) {

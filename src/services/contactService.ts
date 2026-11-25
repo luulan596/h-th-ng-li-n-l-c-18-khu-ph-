@@ -9,14 +9,36 @@
 import { Personnel, FilterState } from '../types';
 import { getSupabase } from './supabaseClient';
 import { INITIAL_PERSONNEL_DATA, BAN_THUONG_TRUC_DATA } from '../data/initialData';
-import { removeVietnameseTones, isBanThuongTruc, isPartyOfficial } from '../utils/helpers';
+import {
+  isBanThuongTruc,
+  isPartyOfficial,
+  matchesSearchQuery,
+  shouldDefaultToThanhVien,
+} from '../utils/helpers';
 
 const LOCAL_STORAGE_KEY = 'mt_personnel_data';
+export const UNSAVED_LOCAL_EDITS_KEY = 'mt_unsaved_local_edits_v1';
+
+function hasPendingUnsavedLocalEdits(): boolean {
+  try {
+    const raw = localStorage.getItem(UNSAVED_LOCAL_EDITS_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    const upsertCount = parsed?.upserts && typeof parsed.upserts === 'object' ? Object.keys(parsed.upserts).length : 0;
+    const deleteCount = Array.isArray(parsed?.deletedIds) ? parsed.deletedIds.length : 0;
+    return upsertCount > 0 || deleteCount > 0;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Lấy toàn bộ danh sách nhân sự từ Supabase hoặc LocalStorage
  */
-export async function fetchAllPersonnel(options?: { throwOnError?: boolean }): Promise<Personnel[]> {
+export async function fetchAllPersonnel(options?: {
+  throwOnError?: boolean;
+  skipLocalStorageWrite?: boolean;
+}): Promise<Personnel[]> {
   const supabase = getSupabase();
   
   if (supabase) {
@@ -38,13 +60,7 @@ export async function fetchAllPersonnel(options?: { throwOnError?: boolean }): P
         const mappedData: Personnel[] = data.map((item: any) => {
           const rawCdMatTran = String(item.chuc_danh_mat_tran || item.chucDanhMatTran || '').trim();
           const rawCdKhac = String(item.chuc_danh_khac || item.chucDanhKhac || '').trim();
-          const cdKhacNorm = removeVietnameseTones(rawCdKhac).toLowerCase();
-          const isExtendedRoleInKhac =
-            !rawCdMatTran &&
-            (cdKhacNorm.includes('canh sat khu vuc') ||
-              cdKhacNorm.includes('cong an khu vuc') ||
-              /(^|[^a-z0-9])cskv([^a-z0-9]|$)/.test(cdKhacNorm) ||
-              cdKhacNorm.replace(/pho\s+bi\s+thu\s+chi\s+bo/g, '').includes('bi thu chi bo'));
+          const isCapUy = Boolean(item.is_cap_uy ?? item.isCapUy ?? false);
 
           return {
             id: item.id || `p-${item.stt || Math.random()}`,
@@ -56,17 +72,25 @@ export async function fetchAllPersonnel(options?: { throwOnError?: boolean }): P
             namSinhNu: item.nam_sinh_nu || item.namSinhNu || '',
             gender: item.gioi_tinh || item.gender || (item.nam_sinh_nam ? 'Nam' : item.nam_sinh_nu ? 'Nữ' : ''),
             birthYear: item.nam_sinh_nam || item.nam_sinh_nu || item.birth_year || '',
-            chucDanhMatTran: rawCdMatTran || (isExtendedRoleInKhac ? '' : 'Thành viên'),
+            chucDanhMatTran:
+              rawCdMatTran || (shouldDefaultToThanhVien(rawCdMatTran, rawCdKhac, isCapUy) ? 'Thành viên' : ''),
             chucDanhKhac: rawCdKhac,
             diaChi: item.dia_chi || item.diaChi || '',
             soDienThoai: item.so_dien_thoai || item.soDienThoai || '',
-            isCapUy: item.is_cap_uy ?? item.isCapUy ?? false,
+            isCapUy,
             ghiChu: item.ghi_chu || item.ghiChu || '',
             dataWarning: item.data_warning || item.dataWarning || '',
           };
         });
 
-        localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(mappedData));
+        // Chỉ ghi cache localStorage khi caller cho phép và KHÔNG có chỉnh sửa cục bộ chưa ghép
+        if (!options?.skipLocalStorageWrite && !hasPendingUnsavedLocalEdits()) {
+          try {
+            localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(mappedData));
+          } catch (storageErr) {
+            console.warn('[ContactService] Không thể lưu cache localStorage:', storageErr);
+          }
+        }
         return mappedData;
       } else {
         console.warn('[ContactService] Bảng danh-ba rỗng hoặc không có dữ liệu.');
@@ -85,16 +109,16 @@ export async function fetchAllPersonnel(options?: { throwOnError?: boolean }): P
   }
 
   // Fallback: Đọc từ LocalStorage
-  const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
-  if (saved) {
-    try {
+  try {
+    const saved = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (saved) {
       const parsed: Personnel[] = JSON.parse(saved);
       if (Array.isArray(parsed) && parsed.length > 0) {
         return parsed;
       }
-    } catch (e) {
-      console.error('[ContactService] Lỗi parse LocalStorage:', e);
     }
+  } catch (e) {
+    console.error('[ContactService] Lỗi parse LocalStorage:', e);
   }
 
   // Fallback cuối cùng: Trả về dữ liệu mẫu có sẵn
@@ -123,21 +147,9 @@ export async function getPersonnelByKhuPho(khuPho: string): Promise<Personnel[]>
  */
 export function filterPersonnelList(list: Personnel[], filters: FilterState): Personnel[] {
   return list.filter((p) => {
-    // 1. Tìm kiếm theo Tên, SĐT, Địa chỉ, Chức vụ
-    if (filters.searchQuery.trim()) {
-      const query = removeVietnameseTones(filters.searchQuery.toLowerCase().trim());
-      const name = removeVietnameseTones(p.hoTen.toLowerCase());
-      const phone = (p.soDienThoai || '').replace(/\D/g, '');
-      const addr = removeVietnameseTones(p.diaChi.toLowerCase());
-      const role = removeVietnameseTones((p.chucDanhKhac || '').toLowerCase());
-      const mtRole = removeVietnameseTones((p.chucDanhMatTran || '').toLowerCase());
-      const kp = removeVietnameseTones(p.khuPho.toLowerCase());
-
-      const queryClean = query.replace(/\D/g, '');
-      const matchesPhone = queryClean.length >= 3 && phone.includes(queryClean);
-      const matchesText = name.includes(query) || addr.includes(query) || role.includes(query) || mtRole.includes(query) || kp.includes(query);
-
-      if (!matchesText && !matchesPhone) return false;
+    // 1. Tìm kiếm chuẩn hóa theo Tên, SĐT, Khu phố (khớp chính xác số Khu phố), Chức danh
+    if (filters.searchQuery.trim() && !matchesSearchQuery(p, filters.searchQuery)) {
+      return false;
     }
 
     // 2. Lọc theo Khu phố

@@ -25,83 +25,57 @@ function normalizeText(input: any): string {
   return removeVietnameseTones(input).toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
+export function getStrictKhuPhoNumber(khuPhoInput: any): number | null {
+  const str = normalizeText(khuPhoInput);
+  if (!str) return null;
+  if (
+    str.includes('thuong truc') ||
+    str.includes('co quan') ||
+    str.includes('ubnd') ||
+    str.includes('dang uy') ||
+    str.includes('cong an') ||
+    str.includes('tram y te') ||
+    str.includes('quan su')
+  ) {
+    return null;
+  }
+
+  const exactMatch = str.match(/^(?:(?:kp\.?|khu\s*pho\.?)\s*)?0*(\d+)$/);
+  if (exactMatch) {
+    const num = parseInt(exactMatch[1], 10);
+    return num > 0 ? num : null;
+  }
+
+  const embeddedMatch = str.match(/(?:^|[^a-z0-9])(?:kp\.?|khu\s*pho\.?)\s*0*(\d+)(?:$|[^0-9])/);
+  if (embeddedMatch) {
+    const num = parseInt(embeddedMatch[1], 10);
+    return num > 0 ? num : null;
+  }
+
+  return null;
+}
+
 export function getKhuPhoNumber(khuPhoInput: any): number {
+  const strictNum = getStrictKhuPhoNumber(khuPhoInput);
+  if (strictNum !== null) return strictNum;
   const str = normalizeText(khuPhoInput);
   const match = str.match(/(\d+)/);
   return match ? parseInt(match[1], 10) : 999;
 }
 
-export function isChuyenVien(p: Personnel): boolean {
-  if (!p) return false;
-  const cdRaw = String((p as any).chuc_danh_mat_tran || p.chucDanhMatTran || '').toLowerCase().trim();
-  const cdkRaw = String((p as any).chuc_danh_khac || p.chucDanhKhac || '').toLowerCase().trim();
-  const id = String(p.id || '').toLowerCase();
-  
-  if (id.startsWith('cv-')) return true;
-  if (cdRaw.includes('chuyên viên') || cdkRaw.includes('chuyên viên')) return true;
-  
-  const cd = removeVietnameseTones(cdRaw);
-  const cdk = removeVietnameseTones(cdkRaw);
-  return cd.includes('chuyen vien') || cdk.includes('chuyen vien');
-}
-
-export function isBanThuongTruc(p: Personnel): boolean {
-  if (!p) return false;
-  if (isChuyenVien(p)) return false;
-
-  const cdRaw = String((p as any).chuc_danh_mat_tran || p.chucDanhMatTran || '').toLowerCase().trim();
-  const cdNoTone = removeVietnameseTones(cdRaw);
-
-  // 1. Chức danh Mặt trận chứa 'Chủ tịch' hoặc 'Phó Chủ tịch'
-  if (
-    cdRaw.includes('chủ tịch') ||
-    cdRaw.includes('phó chủ tịch') ||
-    cdNoTone.includes('chu tich') ||
-    cdNoTone.includes('pho chu tich') ||
-    cdNoTone.includes('thuong truc')
-  ) {
-    return true;
-  }
-
-  // 2. Hoặc khu_pho === null (hoặc rỗng, undefined, 'Ban Thường trực') && !chuc_danh_mat_tran.includes('Chuyên viên')
-  const kp = (p as any).khu_pho !== undefined ? (p as any).khu_pho : p.khuPho;
-  const isKhuPhoNull = kp === null || kp === undefined || kp === '' || kp === 'Ban Thường trực';
-  if (isKhuPhoNull && !cdRaw.includes('chuyên viên') && !cdNoTone.includes('chuyen vien')) {
-    return true;
-  }
-
-  if (String(p.khuPho || '') === 'Ban Thường trực' || String(p.id || '').startsWith('btt-')) {
-    return true;
-  }
-
-  return false;
-}
-
-/**
- * Nhận diện Cảnh sát khu vực dựa hoàn toàn trên chức danh thực tế (không dựa vào ID)
- */
-export function isCanhSatKhuVuc(p: Personnel): boolean {
-  if (!p || isBanThuongTruc(p) || isChuyenVien(p)) return false;
-  const cd = normalizeText((p as any).chuc_danh_mat_tran || p.chucDanhMatTran);
-  const cdk = normalizeText((p as any).chuc_danh_khac || p.chucDanhKhac);
-  const combined = `${cd} ${cdk}`.trim();
-  if (!combined) return false;
-
+function isCanhSatKhuVucText(text: string): boolean {
+  if (!text) return false;
   return (
-    combined.includes('canh sat khu vuc') ||
-    combined.includes('cong an khu vuc') ||
-    /(^|[^a-z0-9])cskv([^a-z0-9]|$)/.test(combined)
+    text.includes('canh sat khu vuc') ||
+    text.includes('canh sat kv') ||
+    text.includes('cong an khu vuc') ||
+    text.includes('cong an kv') ||
+    /(^|[^a-z0-9])cskv([^a-z0-9]|$)/.test(text) ||
+    /(^|[^a-z0-9])cakv([^a-z0-9]|$)/.test(text)
   );
 }
 
-/**
- * Nhận diện Bí thư Chi bộ dựa trên chức danh thực tế (loại trừ Phó Bí thư Chi bộ và Bí thư Chi đoàn)
- */
-export function isBiThuChiBo(p: Personnel): boolean {
-  if (!p || isBanThuongTruc(p) || isChuyenVien(p) || isCanhSatKhuVuc(p)) return false;
-  const cd = normalizeText((p as any).chuc_danh_mat_tran || p.chucDanhMatTran);
-  const cdk = normalizeText((p as any).chuc_danh_khac || p.chucDanhKhac);
-
+function isBiThuChiBoText(cd: string, cdk: string): boolean {
   const stripNonMatch = (text: string) =>
     text
       .replace(/pho\s+bi\s+thu\s+chi\s+bo/g, '')
@@ -128,6 +102,195 @@ export function isBiThuChiBo(p: Personnel): boolean {
   return false;
 }
 
+function isExternalNonMatTranText(text: string): boolean {
+  if (!text) return false;
+  if (isCanhSatKhuVucText(text)) return true;
+
+  return (
+    text.includes('truong khu pho') ||
+    text.includes('pho khu pho') ||
+    text.includes('ban dieu hanh khu pho') ||
+    text.includes('to truong') ||
+    text.includes('to pho') ||
+    text.includes('khu doi') ||
+    text.includes('dan quan') ||
+    text.includes('bao ve dan pho') ||
+    text.includes('bao ve antt') ||
+    text.includes('an ninh trat tu') ||
+    text.includes('cong an phuong') ||
+    text.includes('tram y te') ||
+    text.includes('ubnd phuong') ||
+    text.includes('dang uy phuong')
+  );
+}
+
+function hasExplicitBanCTMTMatTranTitle(cd: string): boolean {
+  if (!cd) return false;
+  if (isExternalNonMatTranText(cd)) return false;
+
+  // Loại trừ các chức danh ngoài Ban CTMT ghi nhầm vào cột chuc_danh_mat_tran
+  if (
+    cd.includes('bi thu chi bo') ||
+    cd.includes('pho bi thu') ||
+    cd === 'bi thu'
+  ) {
+    return false;
+  }
+
+  if (
+    cd === 'truong ban' ||
+    cd === 'tb' ||
+    cd.startsWith('truong ban') ||
+    cd.includes('pho truong ban') ||
+    cd.includes('pho ban') ||
+    cd === 'ptb' ||
+    cd.startsWith('p. truong ban') ||
+    cd.startsWith('p.truong ban') ||
+    cd.startsWith('p truong ban') ||
+    cd === 'thanh vien' ||
+    cd.includes('thanh vien ban') ||
+    cd === 'uy vien' ||
+    cd.startsWith('uy vien') ||
+    cd.includes('ban ctmt') ||
+    cd.includes('mat tran') ||
+    cd.includes('dai dien cap uy') ||
+    cd.includes('cap uy') ||
+    hasBanCTMTFallbackRoleInKhac(cd, false)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function hasBanCTMTFallbackRoleInKhac(cdk: string, isCapUy?: boolean): boolean {
+  if (isCapUy === true) return true;
+  if (!cdk) return false;
+  if (isExternalNonMatTranText(cdk)) return false;
+
+  return (
+    cdk.includes('dai dien cap uy') ||
+    cdk.includes('chi hoi') ||
+    cdk.includes('phu nu') ||
+    cdk.includes('cuu chien binh') ||
+    cdk.includes('doan thanh nien') ||
+    cdk.includes('chi doan') ||
+    cdk.includes('nguoi cao tuoi') ||
+    cdk.includes('chu thap do') ||
+    cdk.includes('khuyen hoc') ||
+    cdk.includes('cong doan') ||
+    cdk.includes('nong dan') ||
+    cdk.includes('ca nhan tieu bieu') ||
+    cdk.includes('nguoi co uy tin') ||
+    cdk.includes('mat tran') ||
+    cdk.includes('ban ctmt')
+  );
+}
+
+/**
+ * Quyết định có mặc định gán 'Thành viên' khi chuc_danh_mat_tran để trống từ DB hay không.
+ * Không gán 'Thành viên' cho Cảnh sát khu vực, Bí thư Chi bộ mở rộng, các chức danh ngoài Ban CTMT hoặc bản ghi rỗng.
+ */
+export function shouldDefaultToThanhVien(
+  rawCdMatTran: string,
+  rawCdKhac: string,
+  isCapUy?: boolean
+): boolean {
+  const cd = normalizeText(rawCdMatTran);
+  if (cd) return false;
+
+  const cdk = normalizeText(rawCdKhac);
+  if (!cdk && !isCapUy) return false;
+  if (isCanhSatKhuVucText(cdk)) return false;
+  if (isExternalNonMatTranText(cdk)) return false;
+
+  // Bí thư Chi bộ thuần (không có 'đại diện cấp ủy' và không đánh dấu isCapUy) không tự gán Thành viên
+  if (isBiThuChiBoText('', cdk) && !cdk.includes('dai dien cap uy') && !isCapUy) {
+    return false;
+  }
+
+  return hasBanCTMTFallbackRoleInKhac(cdk, isCapUy);
+}
+
+export function isChuyenVien(p: Personnel): boolean {
+  if (!p) return false;
+  const cdRaw = String((p as any).chuc_danh_mat_tran || p.chucDanhMatTran || '').toLowerCase().trim();
+  const cdkRaw = String((p as any).chuc_danh_khac || p.chucDanhKhac || '').toLowerCase().trim();
+  const id = String(p.id || '').toLowerCase();
+  
+  if (id.startsWith('cv-')) return true;
+  if (cdRaw.includes('chuyên viên') || cdkRaw.includes('chuyên viên')) return true;
+  
+  const cd = removeVietnameseTones(cdRaw);
+  const cdk = removeVietnameseTones(cdkRaw);
+  return cd.includes('chuyen vien') || cdk.includes('chuyen vien');
+}
+
+export function isBanThuongTruc(p: Personnel): boolean {
+  if (!p) return false;
+  if (isChuyenVien(p)) return false;
+
+  const cdRaw = String((p as any).chuc_danh_mat_tran || p.chucDanhMatTran || '').toLowerCase().trim();
+  const cdNoTone = normalizeText(cdRaw);
+  const cdkNoTone = normalizeText((p as any).chuc_danh_khac || p.chucDanhKhac || '');
+
+  // 1. Chức danh Mặt trận chứa 'Chủ tịch' hoặc 'Phó Chủ tịch' hoặc 'Thường trực'
+  if (
+    cdRaw.includes('chủ tịch') ||
+    cdRaw.includes('phó chủ tịch') ||
+    cdNoTone.includes('chu tich') ||
+    cdNoTone.includes('pho chu tich') ||
+    cdNoTone.includes('thuong truc')
+  ) {
+    return true;
+  }
+
+  // Không nhận nhầm CSKV, Bí thư Chi bộ mở rộng hoặc liên hệ ngoài Mặt trận là Ban Thường trực nếu thiếu khu_pho
+  if (
+    isCanhSatKhuVucText(`${cdNoTone} ${cdkNoTone}`) ||
+    isExternalNonMatTranText(`${cdNoTone} ${cdkNoTone}`) ||
+    isBiThuChiBoText(cdNoTone, cdkNoTone)
+  ) {
+    return false;
+  }
+
+  // 2. Hoặc khu_pho === null (hoặc rỗng, undefined, 'Ban Thường trực') && !chuc_danh_mat_tran.includes('Chuyên viên')
+  const kp = (p as any).khu_pho !== undefined ? (p as any).khu_pho : p.khuPho;
+  const isKhuPhoNull = kp === null || kp === undefined || kp === '' || kp === 'Ban Thường trực';
+  if (isKhuPhoNull && !cdRaw.includes('chuyên viên') && !cdNoTone.includes('chuyen vien')) {
+    return true;
+  }
+
+  if (String(p.khuPho || '') === 'Ban Thường trực' || String(p.id || '').startsWith('btt-')) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Nhận diện Cảnh sát khu vực dựa hoàn toàn trên chức danh thực tế (không dựa vào ID)
+ */
+export function isCanhSatKhuVuc(p: Personnel): boolean {
+  if (!p || isBanThuongTruc(p) || isChuyenVien(p)) return false;
+  const cd = normalizeText((p as any).chuc_danh_mat_tran || p.chucDanhMatTran);
+  const cdk = normalizeText((p as any).chuc_danh_khac || p.chucDanhKhac);
+  const combined = `${cd} ${cdk}`.trim();
+  if (!combined) return false;
+
+  return isCanhSatKhuVucText(combined);
+}
+
+/**
+ * Nhận diện Bí thư Chi bộ dựa trên chức danh thực tế (loại trừ Phó Bí thư Chi bộ và Bí thư Chi đoàn)
+ */
+export function isBiThuChiBo(p: Personnel): boolean {
+  if (!p || isBanThuongTruc(p) || isChuyenVien(p) || isCanhSatKhuVuc(p)) return false;
+  const cd = normalizeText((p as any).chuc_danh_mat_tran || p.chucDanhMatTran);
+  const cdk = normalizeText((p as any).chuc_danh_khac || p.chucDanhKhac);
+  return isBiThuChiBoText(cd, cdk);
+}
+
 /**
  * Nhận diện Bí thư Chi bộ thuộc nhóm danh bạ liên hệ mở rộng (không kiêm chức danh trong Ban CTMT)
  */
@@ -138,14 +301,9 @@ export function isBiThuChiBoExtended(p: Personnel): boolean {
 
   // Nếu giữ chức danh Mặt trận hoặc là Đại diện cấp ủy trong Ban CTMT -> thuộc nhân sự Ban CTMT
   if (
-    cd.includes('truong ban') ||
-    cd.includes('pho truong ban') ||
-    cd.includes('pho ban') ||
-    cd === 'thanh vien' ||
-    cd.includes('mat tran') ||
-    cd.includes('ban ctmt') ||
-    cd.includes('dai dien cap uy') ||
-    cdk.includes('dai dien cap uy')
+    hasExplicitBanCTMTMatTranTitle(cd) ||
+    cdk.includes('dai dien cap uy') ||
+    p.isCapUy === true
   ) {
     return false;
   }
@@ -162,13 +320,33 @@ export function isExtendedContact(p: Personnel): boolean {
 }
 
 /**
- * Xác định nhân sự thuộc Ban Công tác Mặt trận 18 Khu phố (dựa trên khu phố và chức danh, không dùng ID)
+ * Xác định nhân sự thuộc Ban Công tác Mặt trận 18 Khu phố (thuần theo khu phố và chức danh, tuyệt đối không dùng ID)
  */
 export function isBanCTMTKhuPho(p: Personnel): boolean {
   if (!p) return false;
-  const kp = String((p as any).khu_pho ?? p.khuPho ?? '').trim();
-  if (!kp || kp === 'Ban Thường trực') return false;
-  return !isBanThuongTruc(p) && !isChuyenVien(p) && !isExtendedContact(p);
+  if (isBanThuongTruc(p) || isChuyenVien(p) || isCanhSatKhuVuc(p) || isBiThuChiBoExtended(p)) {
+    return false;
+  }
+
+  // Bắt buộc thuộc một Khu phố hợp lệ (loại trừ Ban Thường trực, Cơ quan Mặt trận, UBND, Công an Phường...)
+  const kpNum = getStrictKhuPhoNumber((p as any).khu_pho ?? p.khuPho);
+  if (kpNum === null) return false;
+
+  const cd = normalizeText((p as any).chuc_danh_mat_tran || p.chucDanhMatTran);
+  const cdk = normalizeText((p as any).chuc_danh_khac || p.chucDanhKhac);
+
+  // 1. Có chức danh Ban CTMT rõ ràng trong chuc_danh_mat_tran
+  if (hasExplicitBanCTMTMatTranTitle(cd)) {
+    return true;
+  }
+
+  // 2. Nếu chuc_danh_mat_tran có ghi chức danh nhưng KHÔNG thuộc Ban CTMT (vd: Trưởng Khu phố, Phó Bí thư Chi bộ thuần, Khu đội trưởng...) -> loại
+  if (cd) {
+    return false;
+  }
+
+  // 3. Trường hợp chuc_danh_mat_tran để trống: chỉ tính là Ban CTMT nếu chuc_danh_khac là tổ chức thành viên/cấp ủy Ban CTMT hoặc isCapUy=true
+  return hasBanCTMTFallbackRoleInKhac(cdk, p.isCapUy);
 }
 
 /**
@@ -188,6 +366,7 @@ export function getCombinedRole(p: Personnel): string {
     if (isCanhSatKhuVuc(p)) baseMatTran = cdKhacRaw || 'Cảnh sát khu vực';
     else if (isBiThuChiBo(p)) baseMatTran = cdKhacRaw || 'Bí thư Chi bộ';
     else if (isPartyOfficial(p)) baseMatTran = cdKhacRaw || 'Đại diện Cấp ủy Chi bộ';
+    else if (cdKhacRaw && cdKhacRaw !== 'null' && cdKhacRaw !== 'undefined') baseMatTran = cdKhacRaw;
     else baseMatTran = 'Thành viên';
   }
 
@@ -202,30 +381,33 @@ export function getCombinedRole(p: Personnel): string {
 }
 
 export function isKeyLeader(p: Personnel): boolean {
-  if (isBanThuongTruc(p) || isChuyenVien(p) || isExtendedContact(p)) return false;
-  const cd = removeVietnameseTones(p.chucDanhMatTran || '').trim().toLowerCase();
-  const isTruong = cd === 'truong ban' || cd === 'tb' || cd === 'truong ban ctmt' || cd.startsWith('truong ban') || (cd.startsWith('truong') && !cd.includes('chi hoi'));
+  if (!isBanCTMTKhuPho(p)) return false;
+  const cd = normalizeText((p as any).chuc_danh_mat_tran || p.chucDanhMatTran);
+  const isTruong = cd === 'truong ban' || cd === 'tb' || cd.startsWith('truong ban');
   const isPho = cd.includes('pho') || cd.includes('p.') || cd.startsWith('p ');
   return isTruong && !isPho;
 }
 
 export function isDeputyLeader(p: Personnel): boolean {
-  if (isBanThuongTruc(p) || isChuyenVien(p) || isExtendedContact(p)) return false;
-  const cd = removeVietnameseTones(p.chucDanhMatTran || '').trim().toLowerCase();
+  if (!isBanCTMTKhuPho(p)) return false;
+  const cd = normalizeText((p as any).chuc_danh_mat_tran || p.chucDanhMatTran);
   return (
-    cd.includes('pho') ||
-    cd.includes('p.') ||
-    cd.startsWith('p ')
+    cd.includes('pho truong ban') ||
+    cd.includes('pho ban') ||
+    cd === 'ptb' ||
+    cd.startsWith('p. truong ban') ||
+    cd.startsWith('p.truong ban') ||
+    cd.startsWith('p truong ban')
   );
 }
 
 export function isPartyOfficial(p: Personnel): boolean {
-  if (isBanThuongTruc(p) || isChuyenVien(p) || isExtendedContact(p)) return false;
+  if (!isBanCTMTKhuPho(p)) return false;
   if (isKeyLeader(p)) return false;
   if (isDeputyLeader(p)) return false;
 
-  const cdk = removeVietnameseTones(p.chucDanhKhac || '').toLowerCase();
-  const cd = removeVietnameseTones(p.chucDanhMatTran || '').toLowerCase();
+  const cdk = normalizeText((p as any).chuc_danh_khac || p.chucDanhKhac);
+  const cd = normalizeText((p as any).chuc_danh_mat_tran || p.chucDanhMatTran);
 
   // Exclude Youth Union (Chi đoàn Thanh niên)
   if (cdk.includes('chi doan') || cdk.includes('thanh nien') || cd.includes('chi doan')) {
@@ -246,22 +428,48 @@ export function isPartyOfficial(p: Personnel): boolean {
 }
 
 export function isThanhVien(p: Personnel): boolean {
-  if (isBanThuongTruc(p) || isChuyenVien(p) || isExtendedContact(p)) return false;
+  if (!isBanCTMTKhuPho(p)) return false;
   return !isKeyLeader(p) && !isDeputyLeader(p) && !isPartyOfficial(p);
 }
 
 /**
  * Tìm kiếm chuẩn hóa theo: Họ tên đầy đủ, họ tên không dấu, số điện thoại, khu phố và chức danh
  */
+function includesNumberSafe(haystack: string, needle: string): boolean {
+  if (!haystack || !needle) return false;
+  if (!/\d$/.test(needle)) {
+    return haystack.includes(needle);
+  }
+  let idx = haystack.indexOf(needle);
+  while (idx !== -1) {
+    const afterChar = haystack[idx + needle.length];
+    if (!afterChar || !/\d/.test(afterChar)) {
+      return true;
+    }
+    idx = haystack.indexOf(needle, idx + 1);
+  }
+  return false;
+}
+
 export function matchesSearchQuery(p: Personnel, rawSearch: string): boolean {
   const query = normalizeText(rawSearch);
   if (!query) return true;
+
+  // 0. Nếu người dùng tìm đích danh một Khu phố ('kp1', 'kp01', 'kp 1', 'Khu phố 1', 'Khu phố 01'...)
+  // -> So sánh chính xác theo số học và trả về ngay, tránh khớp nhầm Khu phố 10–18 qua chuỗi con
+  const kpExactQueryMatch = query.match(/^(?:kp\.?|khu\s*pho\.?)\s*0*(\d+)$/);
+  if (kpExactQueryMatch) {
+    const targetKpNum = parseInt(kpExactQueryMatch[1], 10);
+    if (!targetKpNum || targetKpNum <= 0) return false;
+    const pKpNum = getStrictKhuPhoNumber((p as any).khu_pho ?? p.khuPho);
+    return pKpNum !== null && pKpNum === targetKpNum;
+  }
 
   // 1. Họ tên (hỗ trợ cả họ tên đầy đủ nhiều từ lẫn tìm theo từ đơn)
   const nameClean = normalizeText(p.hoTen);
   let matchName = false;
   if (query.includes(' ')) {
-    matchName = nameClean.includes(query);
+    matchName = includesNumberSafe(nameClean, query);
   } else {
     const nameWords = nameClean.split(' ').filter(Boolean);
     matchName = nameWords.some((word) => {
@@ -279,15 +487,10 @@ export function matchesSearchQuery(p: Personnel, rawSearch: string): boolean {
   const queryDigits = query.replace(/\D/g, '');
   const matchPhone = queryDigits.length >= 3 && phoneClean.includes(queryDigits);
 
-  // 3. Khu phố (hỗ trợ cả 'kp1', 'kp 01', 'khu pho 1', 'khu phố 18' và 'ban thuong truc')
-  const kpShortMatch = query.match(/^(?:kp|khu\s*pho)\s*0?(\d+)$/);
+  // 3. Khu phố chung ('khu pho', 'kp') hoặc 'ban thuong truc'
   let matchKhuPho = false;
-  if (kpShortMatch) {
-    const kpNum = kpShortMatch[1];
-    const pKP = String((p as any).khu_pho ?? p.khuPho ?? '').replace(/\D/g, '');
-    matchKhuPho = pKP !== '' && pKP === kpNum;
-  } else if (query === 'khu pho' || query === 'kp') {
-    matchKhuPho = Boolean(String((p as any).khu_pho ?? p.khuPho ?? '').trim());
+  if (query === 'khu pho' || query === 'kp') {
+    matchKhuPho = getStrictKhuPhoNumber((p as any).khu_pho ?? p.khuPho) !== null;
   } else if (query.includes('thuong truc')) {
     matchKhuPho = isBanThuongTruc(p);
   }
@@ -297,7 +500,7 @@ export function matchesSearchQuery(p: Personnel, rawSearch: string): boolean {
     `${(p as any).chuc_danh_mat_tran || p.chucDanhMatTran || ''} ${(p as any).chuc_danh_khac || p.chucDanhKhac || ''} ${getCombinedRole(p)}`
   );
   const matchRole =
-    roleCombined.includes(query) ||
+    includesNumberSafe(roleCombined, query) ||
     (query === 'cskv' && isCanhSatKhuVuc(p));
 
   return matchName || matchPhone || matchKhuPho || matchRole;
