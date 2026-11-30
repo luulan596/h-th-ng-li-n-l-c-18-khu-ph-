@@ -9,12 +9,16 @@ interface PersonnelCardProps {
   onEditPerson?: (person: Personnel) => void;
   /** Tên nhóm công khai từ danh mục động, không dùng để phân quyền. */
   publicGroupNames?: string[];
+  capUyGroupMember?: boolean;
+  capUyDisplayTitle?: string;
 }
 
 export const PersonnelCard: React.FC<PersonnelCardProps> = ({
   personnel,
   onSelectPerson,
   publicGroupNames = [],
+  capUyGroupMember = false,
+  capUyDisplayTitle = '',
 }) => {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
 
@@ -23,7 +27,7 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
   const isLeader = isKeyLeader(personnel);
   const isDeputy = isDeputyLeader(personnel);
   // Bí thư Chi bộ dùng cùng phong cách và nhãn Cấp ủy Chi bộ.
-  const isParty = isPartyOfficial(personnel) || isBiThuChiBo(personnel);
+  const isParty = capUyGroupMember || isPartyOfficial(personnel) || isBiThuChiBo(personnel);
   // Nhóm liên hệ bổ sung sau này dùng chung typography + badge, không cần sửa component.
   const extraGroupNames = publicGroupNames.filter(name => !['Bí thư Chi bộ', 'Đại diện cấp ủy', 'Cảnh sát khu vực'].includes(name));
   const isDynamicGroup = extraGroupNames.length > 0;
@@ -78,6 +82,8 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
     : 'bg-red-50 text-red-800 border border-red-200';
 
   const formattedRole = () => {
+    // Chức danh do quản trị phân công trong nhóm ưu tiên hơn suy đoán chuỗi chức danh gốc.
+    if (capUyGroupMember && capUyDisplayTitle.trim()) return capUyDisplayTitle.trim();
     // Chỉ đổi NHÃN HIỂN THỊ: hồ sơ Đại diện cấp ủy khu phố thuộc nhóm Thành viên
     // thành Trưởng khu phố. Dữ liệu chức danh gốc trong Supabase không thay đổi.
     const mt = removeVietnameseTones(personnel.chucDanhMatTran || '').toLowerCase().trim();
