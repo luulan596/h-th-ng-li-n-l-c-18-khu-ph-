@@ -1191,6 +1191,7 @@ export default function App() {
                     <PersonnelCard
                       key={person.id}
                       personnel={person}
+                      publicGroupNames={contactGroups.filter(group => (groupMemberships[String(person.id)] || []).includes(group.id)).map(group => group.name)}
                       onSelectPerson={(p) => setSelectedPersonForCall(p)}
                     />
                   ))
