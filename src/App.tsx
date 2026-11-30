@@ -850,6 +850,17 @@ export default function App() {
 
       return true;
     }).sort((a, b) => {
+      // Mọi nhóm mở rộng đều được xếp theo khu phố, rồi thứ tự đã lưu bằng mũi tên.
+      // Không có điều kiện giới hạn số người hay số người cùng chức danh.
+      if (filters.selectedDoanThe.startsWith('GROUP:')) {
+        const selectedGroup = filters.selectedDoanThe.slice('GROUP:'.length);
+        const areaDiff = getKhuPhoNumber(a.khuPho) - getKhuPhoNumber(b.khuPho);
+        if (areaDiff !== 0) return areaDiff;
+        const rankA = groupDetails[String(a.id)]?.[selectedGroup]?.sortRank ?? 100;
+        const rankB = groupDetails[String(b.id)]?.[selectedGroup]?.sortRank ?? 100;
+        if (rankA !== rankB) return rankA - rankB;
+        return (a.hoTen || '').localeCompare(b.hoTen || '', 'vi');
+      }
       // Trong Đại diện cấp ủy: xếp theo KP 1→18, Bí thư Chi bộ trước, Trưởng khu phố sau.
       // Giữ nguyên thứ tự toàn danh bạ và các bộ lọc khác.
       if (filters.onlyCapUy || filters.selectedDoanThe === 'BI_THU_CHI_BO' || filters.selectedDoanThe === 'GROUP:dai-dien-cap-uy') {
