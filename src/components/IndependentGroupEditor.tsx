@@ -1,5 +1,6 @@
 import React, {useEffect,useState} from 'react';
 import {ArrowUp,ArrowDown} from 'lucide-react';
+import {GroupExcelTools} from './GroupExcelTools';
 import {getSupabase} from '../services/supabaseClient';
 
 type Person = {
@@ -125,6 +126,7 @@ export const IndependentGroupEditor:React.FC<{groupId:string;groupName:string;on
      {editing&&<button type="button" onClick={()=>{setEditing(null);setDraft({...empty});setNotice('');}}
        className="rounded border px-3 py-2 text-xs">Hủy chỉnh sửa</button>}
    </div>
+   <GroupExcelTools groupId={groupId} groupName={groupName} existing={items} onImported={async()=>{await reload();await onSaved();}}/>
    <h4 className="text-xs font-bold uppercase text-slate-700">Danh sách đã nhập</h4>
    <div className="max-h-64 space-y-2 overflow-auto">
      {items.length===0?<p className="text-xs italic text-slate-500">Chưa có thành viên. Hãy sử dụng biểu mẫu ở trên.</p>:items.map((p,index)=>{
