@@ -7,6 +7,7 @@ export type QuickFilterType = 'BTT' | 'CHUYEN_VIEN' | 'TRUONG_BAN' | 'PHO_BAN' |
 
 interface StatsOverviewProps {
   personnelList: Personnel[];
+  capUyMembers?: ReadonlySet<string>;
   onSelectQuickFilter: (type: QuickFilterType) => void;
   currentFilterType: string;
   redSitesCount?: number;
@@ -15,6 +16,7 @@ interface StatsOverviewProps {
 
 export const StatsOverview: React.FC<StatsOverviewProps> = ({
   personnelList,
+  capUyMembers,
   onSelectQuickFilter,
   currentFilterType,
 }) => {
@@ -24,7 +26,9 @@ export const StatsOverview: React.FC<StatsOverviewProps> = ({
   const truongBanCount = personnelList.filter(isKeyLeader).length;
   const phoBanCount = personnelList.filter(isDeputyLeader).length;
   // Nhóm Đại diện cấp ủy bao gồm đại diện hiện có và Bí thư Chi bộ; không nhân đôi hồ sơ.
-  const capUyCount = personnelList.filter(p => isPartyOfficial(p) || isBiThuChiBo(p)).length;
+  const capUyCount = personnelList.filter(p => capUyMembers
+    ? capUyMembers.has(String(p.id))
+    : (isPartyOfficial(p) || isBiThuChiBo(p))).length;
   const cskvCount = personnelList.filter(isCanhSatKhuVuc).length;
 
   return (
