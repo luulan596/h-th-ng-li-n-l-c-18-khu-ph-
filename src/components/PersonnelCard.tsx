@@ -169,6 +169,12 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
                     )}
                   </>
                 )}
+                {isParty && extraGroupNames.map(name => (
+                  <span key={name} className="text-[9.5px] font-bold px-2 py-0.5 bg-red-100 text-red-900 rounded-md border border-red-300 uppercase tracking-wider flex items-center gap-1">
+                    <Shield className="w-3 h-3 text-red-700 shrink-0" />
+                    {name}
+                  </span>
+                ))}
               </div>
 
               {/* Address & Warning Row for non-leader and non-party members */}
