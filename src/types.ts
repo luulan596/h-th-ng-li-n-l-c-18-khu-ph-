@@ -13,6 +13,8 @@ export interface Personnel {
   diaChi: string;
   soDienThoai: string;
   phones?: string[];
+  /** Nhóm liên hệ công khai từ contact_group_memberships (không phải quyền truy cập nội bộ). */
+  groupIds?: string[];
   isCapUy?: boolean;
   dataWarning?: string;
   ghiChu?: string;
@@ -130,4 +132,13 @@ export interface ScheduledNotification {
   loai_thong_bao?: string;
   created_at?: string;
   nguoi_tao?: string;
+}
+
+/** Danh mục nhóm liên hệ công khai, quản lý trên Staging. */
+export interface ContactGroup {
+  id: string;
+  name: string;
+  sortOrder: number;
+  isActive: boolean;
+  isPublic: boolean;
 }
