@@ -808,7 +808,10 @@ export default function App() {
           // Hỗ trợ deep link cũ, nội dung chuyển vào nhóm Đại diện cấp ủy.
           if (!isCapUyMember) return false;
         } else if (filters.selectedDoanThe === 'CANH_SAT_KHU_VUC') {
-          if (!isCanhSatKhuVuc(p)) return false;
+          const inCskvGroup = contactGroups.some(g => g.id === 'canh-sat-khu-vuc')
+            ? (groupMemberships[String(p.id)] || []).includes('canh-sat-khu-vuc')
+            : isCanhSatKhuVuc(p);
+          if (!inCskvGroup) return false;
         } else {
           const other = removeVietnameseTones(p.chucDanhKhac || '').toLowerCase();
           
