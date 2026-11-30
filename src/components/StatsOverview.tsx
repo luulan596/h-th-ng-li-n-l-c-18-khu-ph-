@@ -8,6 +8,7 @@ export type QuickFilterType = 'BTT' | 'CHUYEN_VIEN' | 'TRUONG_BAN' | 'PHO_BAN' |
 interface StatsOverviewProps {
   personnelList: Personnel[];
   capUyMembers?: ReadonlySet<string>;
+  cskvMembers?: ReadonlySet<string>;
   onSelectQuickFilter: (type: QuickFilterType) => void;
   currentFilterType: string;
   redSitesCount?: number;
@@ -17,6 +18,7 @@ interface StatsOverviewProps {
 export const StatsOverview: React.FC<StatsOverviewProps> = ({
   personnelList,
   capUyMembers,
+  cskvMembers,
   onSelectQuickFilter,
   currentFilterType,
 }) => {
@@ -29,7 +31,9 @@ export const StatsOverview: React.FC<StatsOverviewProps> = ({
   const capUyCount = personnelList.filter(p => capUyMembers
     ? capUyMembers.has(String(p.id))
     : (isPartyOfficial(p) || isBiThuChiBo(p))).length;
-  const cskvCount = personnelList.filter(isCanhSatKhuVuc).length;
+  const cskvCount = personnelList.filter(p => cskvMembers
+    ? cskvMembers.has(String(p.id))
+    : isCanhSatKhuVuc(p)).length;
 
   return (
     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
