@@ -27,7 +27,7 @@ import {
   urlBase64ToUint8Array
 } from './services';
 import { UNSAVED_LOCAL_EDITS_KEY } from './services/contactService';
-import { fetchContactCatalog, GroupMembershipDetail } from './services/contactCatalogService';
+import { fetchContactCatalog, GroupMembershipDetail, IndependentGroupContact } from './services/contactCatalogService';
 import { ContactGroupManager } from './components/ContactGroupManager';
 
 import { Personnel, FilterState, SyncStatus, Headquarters, RedSite, TabType, ContactGroup } from './types';
@@ -52,6 +52,7 @@ export default function App() {
   const [contactGroups, setContactGroups] = useState<ContactGroup[]>([]);
   const [groupMemberships, setGroupMemberships] = useState<Record<string, string[]>>({});
   const [groupDetails, setGroupDetails] = useState<Record<string, Record<string, GroupMembershipDetail>>>({});
+  const [independentContacts, setIndependentContacts] = useState<IndependentGroupContact[]>([]);
   const [isGroupManagerOpen, setIsGroupManagerOpen] = useState(false);
   // --- Persistent Local & Google Sheet Data State ---
   const [personnelList, setPersonnelList] = useState<Personnel[]>(() => {
@@ -410,6 +411,7 @@ export default function App() {
         setContactGroups(catalog.groups);
         setGroupMemberships(catalog.memberships);
         setGroupDetails(catalog.details);
+        setIndependentContacts(catalog.independentContacts);
         let finalCount = personnelListRef.current.length;
         if (personnel && personnel.length > 0) {
           const { merged } = mergeRemoteWithUnsavedLocal(personnel);
@@ -524,6 +526,7 @@ export default function App() {
         setContactGroups(catalogRes.value.groups);
         setGroupMemberships(catalogRes.value.memberships);
         setGroupDetails(catalogRes.value.details);
+        setIndependentContacts(catalogRes.value.independentContacts);
       }
       if (personnelRes.status === 'fulfilled' && Array.isArray(personnelRes.value) && personnelRes.value.length > 0) {
         // Ghép toàn bộ chỉnh sửa/xóa cục bộ chưa lưu TRƯỚC KHI cập nhật state và ghi localStorage
@@ -725,9 +728,19 @@ export default function App() {
     fetchFromGoogleSheet(url);
   };
 
+  // Liên hệ nhóm độc lập được tải từ bảng riêng, không ghi vào cache/sửa dữ liệu danh-ba.
+  const directoryPersonnelList = useMemo<Personnel[]>(() => [
+    ...personnelList,
+    ...independentContacts.map(p => ({
+      id:p.id, stt:0, khuPho:p.khuPho, hoTen:p.hoTen,
+      chucDanhMatTran:'', chucDanhKhac:p.chucDanh,
+      diaChi:p.diaChi, soDienThoai:p.soDienThoai,
+    }))
+  ], [personnelList, independentContacts]);
+
   // Fast Client-Side Memoized Filtering Logic
   const filteredPersonnelList = useMemo(() => {
-    return personnelList.filter((p) => {
+    return directoryPersonnelList.filter((p) => {
       // 0. BỘ LỌC CHUYÊN VIÊN: Khi bấm nút CHUYÊN VIÊN (selectedChucDanh === 'Chuyên viên' hoặc selectedDoanThe === 'CHUYEN_VIEN')
       const isFilterChuyenVien = filters.selectedChucDanh === 'Chuyên viên' || filters.selectedDoanThe === 'CHUYEN_VIEN';
       if (isFilterChuyenVien) {
@@ -867,7 +880,7 @@ export default function App() {
 
       return getKhuPhoNumber(a.khuPho) - getKhuPhoNumber(b.khuPho);
     });
-  }, [personnelList, filters, groupMemberships, groupDetails, contactGroups]);
+  }, [directoryPersonnelList, filters, groupMemberships, groupDetails, contactGroups]);
 
   // Handle Add/Edit Personnel
   const handleSavePersonnel = (person: Personnel) => {
@@ -1062,7 +1075,7 @@ export default function App() {
         {/* Top Summary Statistics Cards (Only in List view) */}
         {activeTab === 'LIST' && (
           <StatsOverview
-            personnelList={personnelList}
+            personnelList={directoryPersonnelList}
             capUyMembers={contactGroups.some(g => g.id === 'dai-dien-cap-uy') ? new Set(Object.keys(groupMemberships).filter(id => groupMemberships[id].includes('dai-dien-cap-uy'))) : undefined}
             cskvMembers={contactGroups.some(g => g.id === 'canh-sat-khu-vuc') ? new Set(Object.keys(groupMemberships).filter(id => groupMemberships[id].includes('canh-sat-khu-vuc'))) : undefined}
             currentFilterType={
@@ -1148,7 +1161,7 @@ export default function App() {
             <div className="mb-2 text-xs font-bold text-slate-700">NHÓM LIÊN HỆ CÔNG KHAI</div>
             <div className="flex flex-wrap gap-2">
               {contactGroups.filter(group => !['bi-thu-chi-bo', 'dai-dien-cap-uy', 'canh-sat-khu-vuc'].includes(group.id)).map(group => {
-                const count = personnelList.filter(person => (groupMemberships[String(person.id)] || []).includes(group.id)).length;
+                const count = directoryPersonnelList.filter(person => (groupMemberships[String(person.id)] || []).includes(group.id)).length;
                 const selected = filters.selectedDoanThe === `GROUP:${group.id}`;
                 return (
                   <button type="button" key={group.id}
@@ -1211,9 +1224,9 @@ export default function App() {
                 });
               }}
               totalFiltered={filteredPersonnelList.length}
-              totalCount={personnelList.length}
+              totalCount={directoryPersonnelList.length}
               availableKhuPhoList={availableKhuPhoList}
-              personnelList={personnelList}
+              personnelList={directoryPersonnelList}
               contactGroups={contactGroups}
             />
 
