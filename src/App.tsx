@@ -1064,6 +1064,7 @@ export default function App() {
           <StatsOverview
             personnelList={personnelList}
             capUyMembers={contactGroups.some(g => g.id === 'dai-dien-cap-uy') ? new Set(Object.keys(groupMemberships).filter(id => groupMemberships[id].includes('dai-dien-cap-uy'))) : undefined}
+            cskvMembers={contactGroups.some(g => g.id === 'canh-sat-khu-vuc') ? new Set(Object.keys(groupMemberships).filter(id => groupMemberships[id].includes('canh-sat-khu-vuc'))) : undefined}
             currentFilterType={
               filters.selectedChucDanh === 'Chuyên viên' || filters.selectedDoanThe === 'CHUYEN_VIEN'
                 ? 'CHUYEN_VIEN'
