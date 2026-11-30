@@ -27,10 +27,29 @@ export async function fetchContactCatalog(): Promise<ContactCatalog> {
   const db = getSupabase();
   if (!db) return { groups: [], memberships: {}, details: {}, independentContacts: [] };
 
+  // PostgREST mặc định giới hạn số bản ghi mỗi request. Tải nối trang đến hết,
+  // không giới hạn số Tổ trưởng, Tổ phó, Tổ viên hoặc số thành viên ở từng khu phố.
+  const fetchPaged = async (table: 'contact_group_memberships'|'contact_group_people', columns: string) => {
+    const pageSize = 500;
+    const all: any[] = [];
+    for (let offset = 0;; offset += pageSize) {
+      let query = db.from(table).select(columns);
+      if (table === 'contact_group_people') {
+        query = query.eq('is_public', true).order('created_at').order('id');
+      } else {
+        query = query.order('group_id').order('contact_id');
+      }
+      const { data, error } = await query.range(offset, offset + pageSize - 1);
+      if (error) return { data: [], error };
+      const rows = data || [];
+      all.push(...rows);
+      if (rows.length < pageSize) return { data: all, error: null };
+    }
+  };
   const [groupsResult, membersResult, peopleResult] = await Promise.all([
     db.from('contact_groups').select('id,name,sort_order,is_active,is_public').eq('is_active', true).eq('is_public', true).order('sort_order').order('name'),
-    db.from('contact_group_memberships').select('contact_id,group_id,display_title,sort_rank'),
-    db.from('contact_group_people').select('id,group_id,ho_ten,khu_pho,chuc_danh,so_dien_thoai,dia_chi,sort_rank').eq('is_public',true),
+    fetchPaged('contact_group_memberships','contact_id,group_id,display_title,sort_rank'),
+    fetchPaged('contact_group_people','id,group_id,ho_ten,khu_pho,chuc_danh,so_dien_thoai,dia_chi,sort_rank'),
   ]);
 
   // Production V2 chưa có bảng mới: giữ nguyên danh bạ cũ, không để giao diện lỗi.
