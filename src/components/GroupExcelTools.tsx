@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import { Download, FileSpreadsheet, Upload } from 'lucide-react';
 import { getSupabase } from '../services/supabaseClient';
 
-type Existing = { ho_ten: string; khu_pho: string; chuc_danh: string; so_dien_thoai: string };
+type Existing = { ho_ten: string; khu_pho: string; chuc_danh: string; so_dien_thoai: string; dia_chi: string; sort_rank: number };
 type Field = 'ho_ten' | 'khu_pho' | 'chuc_danh' | 'so_dien_thoai' | 'dia_chi';
 type ColumnMap = Record<Field, string>;
 type Preview = {
@@ -129,7 +129,7 @@ export const GroupExcelTools:React.FC<{
   const allFieldsMapped=Boolean(mapping.ho_ten&&mapping.khu_pho&&mapping.chuc_danh);
   const exportRows=existing.map(p=>({
     'Họ và tên':p.ho_ten,'Khu phố':p.khu_pho,'Chức danh':p.chuc_danh,
-    'Số điện thoại':p.so_dien_thoai,'Địa chỉ': ''
+    'Số điện thoại':p.so_dien_thoai,'Địa chỉ':p.dia_chi
   }));
   const save=async()=>{
     if(!db||busy||!allFieldsMapped)return;
@@ -141,18 +141,17 @@ export const GroupExcelTools:React.FC<{
       ' trên Supabase Staging? Không sửa/xóa hồ sơ hiện có.'))return;
     setBusy(true);setMessage('');setProgress('');
     const done:number[]=[];
+    const rankByKp:Record<string,number>={};
+    for(const person of existing){
+      const kp=person.khu_pho;
+      rankByKp[kp]=Math.max(rankByKp[kp]||0,Number(person.sort_rank||0));
+    }
     try{
       // Batch insert only. A failed batch does not overwrite any row; stop and report partial results.
       for(let start=0;start<selected.length;start+=100){
         const batch=selected.slice(start,start+100);
-        const rankByKp:Record<string,number>={};
-        const current:Record<string,number>={};
-        for(const person of existing as any[]){
-          const kp=person.khu_pho;const rank=Number(person.sort_rank||0);
-          current[kp]=Math.max(current[kp]||0,rank);
-        }
         const rows=batch.map(p=>{
-          const nextRank=(rankByKp[p.khu_pho]??current[p.khu_pho]??0)+10;
+          const nextRank=(rankByKp[p.khu_pho]??0)+10;
           rankByKp[p.khu_pho]=nextRank;
           return {group_id:groupId,ho_ten:p.ho_ten,khu_pho:p.khu_pho,
             chuc_danh:p.chuc_danh,so_dien_thoai:p.so_dien_thoai,
