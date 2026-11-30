@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Users, ShieldCheck, Save, Plus, LogOut } from 'lucide-react';
+import { X, Users, ShieldCheck, Save, Plus, LogOut, ArrowUp, ArrowDown } from 'lucide-react';
 import { Personnel } from '../types';
 import { IndependentGroupEditor } from './IndependentGroupEditor';
 import { getSupabase } from '../services/supabaseClient';
@@ -24,7 +24,6 @@ export const ContactGroupManager: React.FC<Props> = ({ personnelList, onClose, o
   const [members,setMembers] = useState<MemberRow[]>([]);
   const [groupId,setGroupId] = useState('');
   const [name,setName] = useState('');
-  const [sortOrder,setSortOrder] = useState(100);
   const [isActive,setIsActive] = useState(true);
   const [isPublic,setIsPublic] = useState(true);
   const [newGroupName,setNewGroupName] = useState('');
@@ -69,7 +68,6 @@ export const ContactGroupManager: React.FC<Props> = ({ personnelList, onClose, o
     const g = groups.find(row => row.id === id);
     setGroupId(id);
     setName(g?.name || '');
-    setSortOrder(g?.sort_order ?? 100);
     setIsActive(g?.is_active ?? true);
     setIsPublic(g?.is_public ?? true);
     const own = members.filter(m => m.group_id === id);
@@ -115,13 +113,26 @@ export const ContactGroupManager: React.FC<Props> = ({ personnelList, onClose, o
       const slug = clean.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').replace(/Đ/g,'D').toLowerCase()
         .replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,35) || 'nhom';
       const id = 'custom-' + slug + '-' + Math.random().toString(36).slice(2,8);
-      const {error} = await db.from('contact_groups').insert({id,name:clean,sort_order:100,is_active:true,is_public:true});
+      const lastRank=Math.max(100,...groups.filter(g=>!CORE_GROUP_IDS.has(g.id)).map(g=>g.sort_order));
+      const {error} = await db.from('contact_groups').insert({id,name:clean,sort_order:lastRank+10,is_active:true,is_public:true});
       if (error) throw error;
       await load();setNewGroupName('');setNotice('Đã tạo nhóm trên Staging.');await onSaved();
     } catch(e) { setNotice(e instanceof Error ? e.message : 'Tạo nhóm thất bại'); }
     finally {setBusy(false);}
   };
 
+  const moveGroup = async (id:string,direction:-1|1) => {
+    if (!db || busy || !isManager || CORE_GROUP_IDS.has(id)) return;
+    setBusy(true);setNotice('');
+    try {
+      const {data,error}=await db.rpc('move_custom_group',{p_group_id:id,p_direction:direction});
+      if(error)throw error;
+      if(data!==true)throw new Error('Nhóm đang ở vị trí đầu hoặc cuối danh sách nhóm mới.');
+      await load();await onSaved();
+      setNotice('Đã lưu thứ tự nhóm. Các nhóm hệ thống được giữ nguyên.');
+    }catch(e){setNotice(e instanceof Error?e.message:'Không thể đổi thứ tự nhóm');}
+    finally{setBusy(false);}
+  };
   const saveGroup = async () => {
     if (!db || !isManager || !groupId) return;
     if (CORE_GROUP_IDS.has(groupId)) return setNotice('Nhóm hệ thống được bảo vệ, không sửa bằng biểu mẫu này.');
@@ -129,7 +140,7 @@ export const ContactGroupManager: React.FC<Props> = ({ personnelList, onClose, o
     setBusy(true);setNotice('');
     try {
       const {error} = await db.from('contact_groups').update({
-        name:name.trim(),sort_order:sortOrder,is_active:isActive,is_public:isPublic
+        name:name.trim(),is_active:isActive,is_public:isPublic
       }).eq('id',groupId);
       if (error) throw error;
       await load();await onSaved();setNotice('Đã lưu thông tin nhóm.');
@@ -211,10 +222,23 @@ export const ContactGroupManager: React.FC<Props> = ({ personnelList, onClose, o
         <div className="grid gap-4 md:grid-cols-[220px_minmax(0,1fr)]">
           <aside className="space-y-1">
             <h3 className="mb-2 text-xs font-bold uppercase text-slate-600">Danh mục nhóm</h3>
-            {groups.map(g=><button key={g.id} onClick={()=>chooseGroup(g.id)}
-              className={`block w-full rounded border p-2 text-left text-xs ${groupId===g.id?'border-red-600 bg-red-50 font-bold':'border-slate-200 hover:bg-slate-50'}`}>
-              {g.name} {!g.is_public ? '(Ẩn)' : ''} {CORE_GROUP_IDS.has(g.id)?'• Hệ thống':''}
-            </button>)}
+            {groups.map(g=>{
+              const isCoreGroup=CORE_GROUP_IDS.has(g.id);
+              const customGroups=groups.filter(row=>!CORE_GROUP_IDS.has(row.id));
+              const position=customGroups.findIndex(row=>row.id===g.id);
+              return <div key={g.id} className="flex items-center gap-1">
+                <button type="button" onClick={()=>chooseGroup(g.id)}
+                  className={`min-w-0 flex-1 rounded border p-2 text-left text-xs ${groupId===g.id?'border-red-600 bg-red-50 font-bold':'border-slate-200 hover:bg-slate-50'}`}>
+                  {g.name} {!g.is_public ? '(Ẩn)' : ''} {isCoreGroup?'• Hệ thống':''}
+                </button>
+                {!isCoreGroup&&<>
+                  <button title="Đưa nhóm lên" aria-label={'Đưa nhóm '+g.name+' lên'} disabled={busy||position===0}
+                    onClick={()=>moveGroup(g.id,-1)} className="rounded border p-1 disabled:opacity-30"><ArrowUp size={14}/></button>
+                  <button title="Đưa nhóm xuống" aria-label={'Đưa nhóm '+g.name+' xuống'} disabled={busy||position===customGroups.length-1}
+                    onClick={()=>moveGroup(g.id,1)} className="rounded border p-1 disabled:opacity-30"><ArrowDown size={14}/></button>
+                </>}
+              </div>;
+            })}
           </aside>
           <section className="min-w-0 space-y-3">
             {!groupId ? <p className="rounded border p-4 text-sm text-slate-500">Chọn một nhóm để xem cấu hình và phân công thành viên.</p> : <>
@@ -222,8 +246,7 @@ export const ContactGroupManager: React.FC<Props> = ({ personnelList, onClose, o
                 <h3 className="text-sm font-bold">Cài đặt nhóm {isCore && <span className="text-xs font-normal text-slate-500">(nhóm hệ thống – chỉ xem)</span>}</h3>
                 <label className="block text-xs">Tên nhóm
                   <input disabled={isCore||busy} value={name} onChange={e=>setName(e.target.value)} className="mt-1 w-full rounded border p-2 text-sm"/></label>
-                <label className="block text-xs">Thứ tự hiển thị
-                  <input disabled={isCore||busy} type="number" value={sortOrder} onChange={e=>setSortOrder(Number(e.target.value))} className="mt-1 w-full rounded border p-2 text-sm"/></label>
+                <p className="text-xs text-slate-500">Thứ tự nhóm được tự lưu khi nhấn nút mũi tên lên hoặc xuống ở danh mục bên trái.</p>
                 <div className="flex flex-wrap gap-4 text-xs">
                   <label><input type="checkbox" disabled={isCore||busy} checked={isActive} onChange={e=>setIsActive(e.target.checked)}/> Hoạt động</label>
                   <label><input type="checkbox" disabled={isCore||busy} checked={isPublic} onChange={e=>setIsPublic(e.target.checked)}/> Công khai</label>
