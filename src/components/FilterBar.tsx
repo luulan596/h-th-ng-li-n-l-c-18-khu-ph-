@@ -48,10 +48,11 @@ export const FilterBar: React.FC<FilterBarProps> = ({
 
     return [
       { value: 'ALL', label: 'Tất cả Ngành / Nhóm' },
-      { value: 'BI_THU_CHI_BO', label: 'Bí thư Chi bộ' },
       { value: 'CANH_SAT_KHU_VUC', label: 'Cảnh sát khu vực' },
       ...activeOptions,
-      ...contactGroups.map(group => ({ value: `GROUP:${group.id}`, label: group.name })),
+      // Nhóm đã có trên thanh thống kê không hiển thị lặp trong danh mục động.
+      ...contactGroups.filter(group => !['bi-thu-chi-bo', 'dai-dien-cap-uy', 'canh-sat-khu-vuc'].includes(group.id))
+        .map(group => ({ value: `GROUP:${group.id}`, label: group.name })),
     ];
   }, [personnelList, contactGroups]);
 
