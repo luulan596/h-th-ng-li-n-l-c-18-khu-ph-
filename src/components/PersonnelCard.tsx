@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Phone, MapPin, Award, Shield, Copy, Check, MessageCircle, AlertTriangle, Calendar, User, BadgeCheck } from 'lucide-react';
 import { Personnel } from '../types';
-import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isPartyOfficial, isBiThuChiBo, formatPhoneNumber, getTelLink, getZaloLink, getCombinedRole } from '../utils/helpers';
+import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isPartyOfficial, isBiThuChiBo, removeVietnameseTones, formatPhoneNumber, getTelLink, getZaloLink, getCombinedRole } from '../utils/helpers';
 
 interface PersonnelCardProps {
   personnel: Personnel;
@@ -78,6 +78,15 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
     : 'bg-red-50 text-red-800 border border-red-200';
 
   const formattedRole = () => {
+    // Chỉ đổi NHÃN HIỂN THỊ: hồ sơ Đại diện cấp ủy khu phố thuộc nhóm Thành viên
+    // thành Trưởng khu phố. Dữ liệu chức danh gốc trong Supabase không thay đổi.
+    const mt = removeVietnameseTones(personnel.chucDanhMatTran || '').toLowerCase().trim();
+    const other = removeVietnameseTones(personnel.chucDanhKhac || '').toLowerCase();
+    if (!isBiThuChiBo(personnel) && mt === 'thanh vien' &&
+        other.includes('dai dien cap uy') && Boolean(personnel.khuPho) &&
+        isPartyOfficial(personnel)) {
+      return 'Trưởng khu phố';
+    }
     return getCombinedRole(personnel);
   };
 
