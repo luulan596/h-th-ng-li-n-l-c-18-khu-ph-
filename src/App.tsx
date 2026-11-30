@@ -785,7 +785,7 @@ export default function App() {
       }
 
       // 5. Cấp ủy Chi bộ
-      if (filters.onlyCapUy && !isPartyOfficial(p)) {
+      if (filters.onlyCapUy && !(isPartyOfficial(p) || isBiThuChiBo(p))) {
         return false;
       }
 
@@ -797,7 +797,8 @@ export default function App() {
         } else if (filters.selectedDoanThe === 'BAN_THUONG_TRUC') {
           if (!isBanThuongTruc(p)) return false;
         } else if (filters.selectedDoanThe === 'BI_THU_CHI_BO') {
-          if (!isBiThuChiBo(p)) return false;
+          // Hỗ trợ deep link cũ, nội dung chuyển vào nhóm Đại diện cấp ủy.
+          if (!(isPartyOfficial(p) || isBiThuChiBo(p))) return false;
         } else if (filters.selectedDoanThe === 'CANH_SAT_KHU_VUC') {
           if (!isCanhSatKhuVuc(p)) return false;
         } else {
@@ -1031,8 +1032,6 @@ export default function App() {
                 ? 'CHUYEN_VIEN'
                 : filters.selectedDoanThe === 'BAN_THUONG_TRUC'
                 ? 'BTT'
-                : filters.selectedDoanThe === 'BI_THU_CHI_BO'
-                ? 'BI_THU_CHI_BO'
                 : filters.selectedDoanThe === 'CANH_SAT_KHU_VUC'
                 ? 'CANH_SAT_KHU_VUC'
                 : filters.selectedChucDanh === 'Trưởng ban'
@@ -1091,15 +1090,6 @@ export default function App() {
                   selectedChucDanh: 'ALL',
                   onlyCapUy: !prev.onlyCapUy,
                 }));
-              } else if (type === 'BI_THU_CHI_BO') {
-                setFilters(prev => ({
-                  ...prev,
-                  searchQuery: '',
-                  selectedKhuPho: 'ALL',
-                  selectedDoanThe: prev.selectedDoanThe === 'BI_THU_CHI_BO' ? 'ALL' : 'BI_THU_CHI_BO',
-                  selectedChucDanh: 'ALL',
-                  onlyCapUy: false,
-                }));
               } else if (type === 'CANH_SAT_KHU_VUC') {
                 setFilters(prev => ({
                   ...prev,
@@ -1115,11 +1105,11 @@ export default function App() {
         )}
 
         {/* Danh mục nhóm động, dữ liệu chỉ đọc từ Supabase Staging */}
-        {activeTab === 'LIST' && contactGroups.length > 0 && (
+        {activeTab === 'LIST' && contactGroups.some(group => !['bi-thu-chi-bo', 'dai-dien-cap-uy', 'canh-sat-khu-vuc'].includes(group.id)) && (
           <section className="mb-3 rounded-lg border border-slate-200 bg-white p-3" aria-label="Danh mục nhóm liên hệ">
             <div className="mb-2 text-xs font-bold text-slate-700">NHÓM LIÊN HỆ CÔNG KHAI</div>
             <div className="flex flex-wrap gap-2">
-              {contactGroups.map(group => {
+              {contactGroups.filter(group => !['bi-thu-chi-bo', 'dai-dien-cap-uy', 'canh-sat-khu-vuc'].includes(group.id)).map(group => {
                 const count = personnelList.filter(person => (groupMemberships[String(person.id)] || []).includes(group.id)).length;
                 const selected = filters.selectedDoanThe === `GROUP:${group.id}`;
                 return (
