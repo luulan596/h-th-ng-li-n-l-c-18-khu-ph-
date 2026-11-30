@@ -43,7 +43,7 @@ export const IndependentGroupEditor:React.FC<{groupId:string;groupName:string;on
    if(phone && !/^(0\d{9,10})$/.test(phone))return setNotice('Số điện thoại không đúng định dạng (bắt đầu bằng 0, gồm 10–11 chữ số).');
    // Không chặn những người trùng tên: một khu phố có thể có nhiều người cùng họ tên/chức danh.
    // Tự gán thứ tự sau người cuối cùng của khu phố; không bắt nhập số 100.
-   const nextRank=editing ? draft.sort_rank : Math.max(0,...items.filter(x=>x.khu_pho===draft.khu_pho).map(x=>x.sort_rank))+10;
+   const nextRank=editing ? draft.sort_rank : items.filter(x=>x.khu_pho===draft.khu_pho).reduce((max,x)=>Math.max(max,x.sort_rank),0)+10;
    const payload={...draft,sort_rank:nextRank,group_id:groupId,ho_ten:name,chuc_danh:role,so_dien_thoai:phone};
    setBusy(true);setNotice('');
    try{
