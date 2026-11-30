@@ -121,7 +121,8 @@ export const GroupExcelTools:React.FC<{
     });
   },[matrix,headers,mapping,existing]);
   const candidates=preview.filter(p=>p.valid&&!p.duplicate&&!processed.includes(p.index));
-  const selected=candidates.filter(p=>checked[p.index]!==false);
+  // Trùng được cảnh báo và mặc định KHÔNG chọn; quản trị có thể chọn thủ công sau đối chiếu.
+  const selected=preview.filter(p=>p.valid&&!processed.includes(p.index)&&(checked[p.index]??!p.duplicate));
   const errorCount=preview.filter(p=>!p.valid).length;
   const dupCount=preview.filter(p=>p.duplicate).length;
   const pageSize=30;
@@ -137,8 +138,10 @@ export const GroupExcelTools:React.FC<{
     if(user.error||!user.data.user?.app_metadata?.contact_catalog_admin)
       return setMessage('Phiên đăng nhập không có quyền quản trị. Vui lòng đăng nhập lại.');
     if(!selected.length)return setMessage('Không có dòng hợp lệ được chọn.');
+    const acceptedDuplicates=selected.filter(p=>p.duplicate).length;
     if(!window.confirm('Xác nhận THÊM '+selected.length+' liên hệ mới vào nhóm '+groupName+
-      ' trên Supabase Staging? Không sửa/xóa hồ sơ hiện có.'))return;
+      ' trên Supabase Staging?'+(acceptedDuplicates?' Có '+acceptedDuplicates+' dòng nghi trùng đã được bạn chủ động chọn.':'')+
+      ' Không sửa/xóa hồ sơ hiện có.'))return;
     setBusy(true);setMessage('');setProgress('');
     const done:number[]=[];
     const rankByKp:Record<string,number>={};
@@ -206,7 +209,7 @@ export const GroupExcelTools:React.FC<{
     </div>}
     {preview.length>0&&<div className="space-y-2 rounded border bg-white p-2">
       <p className="text-xs font-semibold">Xem trước: {preview.length} dòng · Hợp lệ chưa nhập: {candidates.length} · Trùng nghi vấn: {dupCount} · Lỗi: {errorCount}</p>
-      <p className="text-xs text-slate-600">Dòng trùng hoặc sai định dạng được bỏ chọn tự động. Không cập nhật hoặc xóa dữ liệu đang có.</p>
+      <p className="text-xs text-slate-600">Dòng sai định dạng không được nhập. Dòng nghi trùng mặc định bỏ chọn; có thể tự tích lại sau khi đối chiếu. Không cập nhật hoặc xóa hồ sơ đang có.</p>
       <div className="flex flex-wrap gap-2">
         <button className="rounded border px-2 py-1 text-xs" type="button"
           onClick={()=>setChecked(Object.fromEntries(candidates.map(p=>[p.index,true])))}>Chọn tất cả dòng hợp lệ</button>
@@ -217,8 +220,8 @@ export const GroupExcelTools:React.FC<{
         <table className="w-full min-w-[570px] text-left text-xs">
           <thead><tr className="bg-slate-100"><th className="p-1">Chọn</th><th>Dòng</th><th>Họ tên</th><th>Khu phố</th><th>Chức danh</th><th>Điện thoại</th><th>Trạng thái</th></tr></thead>
           <tbody>{displayed.map(p=><tr key={p.index} className="border-b">
-            <td><input type="checkbox" checked={p.valid&&!p.duplicate&&!processed.includes(p.index)&&checked[p.index]!==false}
-              disabled={!p.valid||p.duplicate||processed.includes(p.index)||busy}
+            <td><input type="checkbox" checked={p.valid&&!processed.includes(p.index)&&(checked[p.index]??!p.duplicate)}
+              disabled={!p.valid||processed.includes(p.index)||busy}
               onChange={e=>setChecked(old=>({...old,[p.index]:e.target.checked}))}/></td>
             <td>{p.index}</td><td>{p.ho_ten}</td><td>{p.khu_pho}</td><td>{p.chuc_danh}</td>
             <td>{p.so_dien_thoai}</td><td className={p.reason?'text-red-700':'text-green-700'}>{processed.includes(p.index)?'Đã nhập':p.reason||'Hợp lệ'}</td>
