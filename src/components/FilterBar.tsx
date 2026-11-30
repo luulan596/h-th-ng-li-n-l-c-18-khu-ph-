@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Search, RefreshCcw } from 'lucide-react';
-import { FilterState, Personnel } from '../types';
+import { ContactGroup, FilterState, Personnel } from '../types';
 import { removeVietnameseTones } from '../utils/helpers';
 
 interface FilterBarProps {
@@ -11,6 +11,7 @@ interface FilterBarProps {
   totalCount: number;
   availableKhuPhoList?: string[];
   personnelList: Personnel[];
+  contactGroups?: ContactGroup[];
 }
 
 /**
@@ -33,6 +34,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   totalCount,
   availableKhuPhoList = [],
   personnelList = [],
+  contactGroups = [],
 }) => {
   // Tạo danh sách Ngành/Đoàn thể động dựa trên dữ liệu hiện có kèm 2 nhóm liên hệ mở rộng
   const dynamicNganhOptions = useMemo(() => {
@@ -48,9 +50,10 @@ export const FilterBar: React.FC<FilterBarProps> = ({
       { value: 'ALL', label: 'Tất cả Ngành / Nhóm' },
       { value: 'BI_THU_CHI_BO', label: 'Bí thư Chi bộ' },
       { value: 'CANH_SAT_KHU_VUC', label: 'Cảnh sát khu vực' },
-      ...activeOptions
+      ...activeOptions,
+      ...contactGroups.map(group => ({ value: `GROUP:${group.id}`, label: group.name })),
     ];
-  }, [personnelList]);
+  }, [personnelList, contactGroups]);
 
   const hasActiveFilters = Boolean(
     filters.searchQuery ||
