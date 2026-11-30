@@ -3,7 +3,7 @@ import { Personnel } from '../types';
 import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isPartyOfficial, isBiThuChiBo, isCanhSatKhuVuc } from '../utils/helpers';
 import { Users, Award, Shield, UserCheck, Star, BadgeCheck, Landmark, ShieldAlert } from 'lucide-react';
 
-export type QuickFilterType = 'BTT' | 'CHUYEN_VIEN' | 'TRUONG_BAN' | 'PHO_BAN' | 'CAP_UY' | 'BI_THU_CHI_BO' | 'CANH_SAT_KHU_VUC' | 'ALL';
+export type QuickFilterType = 'BTT' | 'CHUYEN_VIEN' | 'TRUONG_BAN' | 'PHO_BAN' | 'CAP_UY' | 'CANH_SAT_KHU_VUC' | 'ALL';
 
 interface StatsOverviewProps {
   personnelList: Personnel[];
@@ -23,8 +23,8 @@ export const StatsOverview: React.FC<StatsOverviewProps> = ({
   const chuyenVienCount = personnelList.filter(isChuyenVien).length;
   const truongBanCount = personnelList.filter(isKeyLeader).length;
   const phoBanCount = personnelList.filter(isDeputyLeader).length;
-  const capUyCount = personnelList.filter(isPartyOfficial).length;
-  const biThuChiBoCount = personnelList.filter(isBiThuChiBo).length;
+  // Nhóm Đại diện cấp ủy bao gồm đại diện hiện có và Bí thư Chi bộ; không nhân đôi hồ sơ.
+  const capUyCount = personnelList.filter(p => isPartyOfficial(p) || isBiThuChiBo(p)).length;
   const cskvCount = personnelList.filter(isCanhSatKhuVuc).length;
 
   return (
@@ -153,27 +153,6 @@ export const StatsOverview: React.FC<StatsOverviewProps> = ({
           currentFilterType === 'CAP_UY' ? 'bg-amber-400 text-red-950' : 'bg-red-100 text-red-800'
         }`}>
           {capUyCount}
-        </span>
-      </div>
-
-      {/* Bí thư Chi bộ */}
-      <div
-        id="btn-filter-bi-thu-chi-bo"
-        onClick={() => onSelectQuickFilter('BI_THU_CHI_BO')}
-        className={`flex items-center justify-between px-2.5 py-1.5 rounded-md border transition-all cursor-pointer select-none ${
-          currentFilterType === 'BI_THU_CHI_BO'
-            ? 'bg-red-800 text-white border-red-900 shadow-sm ring-1 ring-red-600'
-            : 'bg-white hover:bg-rose-50/60 text-slate-800 border-slate-200 border-l-3 border-l-rose-700'
-        }`}
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          <Landmark className={`w-3.5 h-3.5 shrink-0 ${currentFilterType === 'BI_THU_CHI_BO' ? 'text-amber-300' : 'text-rose-700'}`} />
-          <span className="font-bold tracking-tight truncate text-[11px] uppercase">Bí thư Chi bộ</span>
-        </div>
-        <span className={`text-xs font-black px-1.5 py-0.5 rounded ml-1 shrink-0 ${
-          currentFilterType === 'BI_THU_CHI_BO' ? 'bg-amber-400 text-red-950' : 'bg-rose-100 text-rose-900'
-        }`}>
-          {biThuChiBoCount}
         </span>
       </div>
 
