@@ -826,6 +826,16 @@ export default function App() {
 
       return true;
     }).sort((a, b) => {
+      // Trong Đại diện cấp ủy: xếp theo KP 1→18, Bí thư Chi bộ trước, Trưởng khu phố sau.
+      // Giữ nguyên thứ tự toàn danh bạ và các bộ lọc khác.
+      if (filters.onlyCapUy || filters.selectedDoanThe === 'BI_THU_CHI_BO' || filters.selectedDoanThe === 'GROUP:dai-dien-cap-uy') {
+        const kpDiff = getKhuPhoNumber(a.khuPho) - getKhuPhoNumber(b.khuPho);
+        if (kpDiff !== 0) return kpDiff;
+        const roleRank = (person: Personnel) => isBiThuChiBo(person) ? 0 : 1;
+        const rankDiff = roleRank(a) - roleRank(b);
+        if (rankDiff !== 0) return rankDiff;
+        return (a.hoTen || '').localeCompare(b.hoTen || '', 'vi');
+      }
       const getRolePriority = (person: Personnel) => {
         if (isBanThuongTruc(person)) return 0;
         if (isChuyenVien(person)) return 1;
