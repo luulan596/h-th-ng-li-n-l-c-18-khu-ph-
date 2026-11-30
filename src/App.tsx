@@ -27,8 +27,9 @@ import {
   urlBase64ToUint8Array
 } from './services';
 import { UNSAVED_LOCAL_EDITS_KEY } from './services/contactService';
+import { fetchContactCatalog } from './services/contactCatalogService';
 
-import { Personnel, FilterState, SyncStatus, Headquarters, RedSite, TabType } from './types';
+import { Personnel, FilterState, SyncStatus, Headquarters, RedSite, TabType, ContactGroup } from './types';
 import { INITIAL_PERSONNEL_DATA, BAN_THUONG_TRUC_DATA, ADMINISTRATIVE_HEADQUARTERS, INITIAL_RED_SITES_DATA } from './data/initialData';
 import {
   isBanThuongTruc,
@@ -47,6 +48,8 @@ import {
 import { Grid, Table, Plus, Download, RefreshCw, Database, MapPin, Users, Landmark, FileSpreadsheet, RotateCcw, Mail, BarChart3, Bell, CheckCircle2, AlertTriangle, Info, X } from 'lucide-react';
 
 export default function App() {
+  const [contactGroups, setContactGroups] = useState<ContactGroup[]>([]);
+  const [groupMemberships, setGroupMemberships] = useState<Record<string, string[]>>({});
   // --- Persistent Local & Google Sheet Data State ---
   const [personnelList, setPersonnelList] = useState<Personnel[]>(() => {
     const saved = localStorage.getItem('mt_personnel_data');
@@ -389,10 +392,11 @@ export default function App() {
       setIsInitialLoading(true);
       try {
         // Fetch in parallel for better performance; không để contactService ghi đè localStorage trước khi ghép chỉnh sửa cục bộ
-        const [personnel, headquarters, redSites] = await Promise.all([
+        const [personnel, headquarters, redSites, catalog] = await Promise.all([
           fetchAllPersonnel({ skipLocalStorageWrite: true }),
           fetchAllHeadquarters(),
-          fetchAllRedSites()
+          fetchAllRedSites(),
+          fetchContactCatalog(),
         ]);
 
         // Bỏ qua phản hồi cũ nếu đã có yêu cầu Làm mới mới hơn hoặc component đã unmount
@@ -400,6 +404,8 @@ export default function App() {
           return;
         }
 
+        setContactGroups(catalog.groups);
+        setGroupMemberships(catalog.memberships);
         let finalCount = personnelListRef.current.length;
         if (personnel && personnel.length > 0) {
           const { merged } = mergeRemoteWithUnsavedLocal(personnel);
@@ -498,10 +504,11 @@ export default function App() {
       );
 
     try {
-      const [personnelRes, headquartersRes, redSitesRes] = await Promise.allSettled([
+      const [personnelRes, headquartersRes, redSitesRes, catalogRes] = await Promise.allSettled([
         fetchAllPersonnel({ throwOnError: true, skipLocalStorageWrite: true }),
         fetchAllHeadquarters(),
         fetchAllRedSites(),
+        fetchContactCatalog(),
       ]);
 
       // Nếu đã có yêu cầu mới hơn hoặc component đã unmount -> bỏ qua phản hồi cũ
@@ -509,6 +516,10 @@ export default function App() {
         return;
       }
 
+      if (catalogRes.status === 'fulfilled') {
+        setContactGroups(catalogRes.value.groups);
+        setGroupMemberships(catalogRes.value.memberships);
+      }
       if (personnelRes.status === 'fulfilled' && Array.isArray(personnelRes.value) && personnelRes.value.length > 0) {
         // Ghép toàn bộ chỉnh sửa/xóa cục bộ chưa lưu TRƯỚC KHI cập nhật state và ghi localStorage
         const { merged: nextPersonnel, unsavedCount } = mergeRemoteWithUnsavedLocal(personnelRes.value);
@@ -780,7 +791,10 @@ export default function App() {
 
       // 6. Ngành / Đoàn thể / Nhóm liên hệ mở rộng
       if (filters.selectedDoanThe !== 'ALL') {
-        if (filters.selectedDoanThe === 'BAN_THUONG_TRUC') {
+        if (filters.selectedDoanThe.startsWith('GROUP:')) {
+          const groupId = filters.selectedDoanThe.slice('GROUP:'.length);
+          if (!(groupMemberships[String(p.id)] || []).includes(groupId)) return false;
+        } else if (filters.selectedDoanThe === 'BAN_THUONG_TRUC') {
           if (!isBanThuongTruc(p)) return false;
         } else if (filters.selectedDoanThe === 'BI_THU_CHI_BO') {
           if (!isBiThuChiBo(p)) return false;
@@ -830,7 +844,7 @@ export default function App() {
 
       return getKhuPhoNumber(a.khuPho) - getKhuPhoNumber(b.khuPho);
     });
-  }, [personnelList, filters]);
+  }, [personnelList, filters, groupMemberships]);
 
   // Handle Add/Edit Personnel
   const handleSavePersonnel = (person: Personnel) => {
@@ -1100,6 +1114,27 @@ export default function App() {
           />
         )}
 
+        {/* Danh mục nhóm động, dữ liệu chỉ đọc từ Supabase Staging */}
+        {activeTab === 'LIST' && contactGroups.length > 0 && (
+          <section className="mb-3 rounded-lg border border-slate-200 bg-white p-3" aria-label="Danh mục nhóm liên hệ">
+            <div className="mb-2 text-xs font-bold text-slate-700">NHÓM LIÊN HỆ CÔNG KHAI</div>
+            <div className="flex flex-wrap gap-2">
+              {contactGroups.map(group => {
+                const count = personnelList.filter(person => (groupMemberships[String(person.id)] || []).includes(group.id)).length;
+                const selected = filters.selectedDoanThe === `GROUP:${group.id}`;
+                return (
+                  <button type="button" key={group.id}
+                    aria-pressed={selected}
+                    onClick={() => setFilters(prev => ({ ...prev, searchQuery: '', selectedKhuPho: 'ALL', selectedChucDanh: 'ALL', selectedDoanThe: selected ? 'ALL' : `GROUP:${group.id}`, onlyCapUy: false, selectedGender: 'ALL' }))}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${selected ? 'border-red-800 bg-red-800 text-white' : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-red-400'}`}>
+                    {group.name} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         {/* Tab 1: Personnel Directory View */}
         {activeTab === 'LIST' && (
           <div className="space-y-4">
@@ -1121,6 +1156,10 @@ export default function App() {
                   }
                   
                   // LOGIC TÁCH BIỆT: Nếu chọn bất kỳ dropdown nào -> xóa trắng ô tìm kiếm
+                  if (newF.selectedDoanThe !== undefined && newF.selectedDoanThe.startsWith('GROUP:')) {
+                    updated.selectedChucDanh = 'ALL';
+                    updated.onlyCapUy = false;
+                  }
                   if (newF.selectedKhuPho !== undefined || 
                       newF.selectedDoanThe !== undefined || 
                       newF.selectedChucDanh !== undefined || 
@@ -1147,6 +1186,7 @@ export default function App() {
               totalCount={personnelList.length}
               availableKhuPhoList={availableKhuPhoList}
               personnelList={personnelList}
+              contactGroups={contactGroups}
             />
 
             {/* Content: Cards Grid or Table */}
