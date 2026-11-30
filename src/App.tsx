@@ -27,7 +27,8 @@ import {
   urlBase64ToUint8Array
 } from './services';
 import { UNSAVED_LOCAL_EDITS_KEY } from './services/contactService';
-import { fetchContactCatalog } from './services/contactCatalogService';
+import { fetchContactCatalog, GroupMembershipDetail } from './services/contactCatalogService';
+import { ContactGroupManager } from './components/ContactGroupManager';
 
 import { Personnel, FilterState, SyncStatus, Headquarters, RedSite, TabType, ContactGroup } from './types';
 import { INITIAL_PERSONNEL_DATA, BAN_THUONG_TRUC_DATA, ADMINISTRATIVE_HEADQUARTERS, INITIAL_RED_SITES_DATA } from './data/initialData';
@@ -50,6 +51,8 @@ import { Grid, Table, Plus, Download, RefreshCw, Database, MapPin, Users, Landma
 export default function App() {
   const [contactGroups, setContactGroups] = useState<ContactGroup[]>([]);
   const [groupMemberships, setGroupMemberships] = useState<Record<string, string[]>>({});
+  const [groupDetails, setGroupDetails] = useState<Record<string, Record<string, GroupMembershipDetail>>>({});
+  const [isGroupManagerOpen, setIsGroupManagerOpen] = useState(false);
   // --- Persistent Local & Google Sheet Data State ---
   const [personnelList, setPersonnelList] = useState<Personnel[]>(() => {
     const saved = localStorage.getItem('mt_personnel_data');
@@ -406,6 +409,7 @@ export default function App() {
 
         setContactGroups(catalog.groups);
         setGroupMemberships(catalog.memberships);
+        setGroupDetails(catalog.details);
         let finalCount = personnelListRef.current.length;
         if (personnel && personnel.length > 0) {
           const { merged } = mergeRemoteWithUnsavedLocal(personnel);
@@ -519,6 +523,7 @@ export default function App() {
       if (catalogRes.status === 'fulfilled') {
         setContactGroups(catalogRes.value.groups);
         setGroupMemberships(catalogRes.value.memberships);
+        setGroupDetails(catalogRes.value.details);
       }
       if (personnelRes.status === 'fulfilled' && Array.isArray(personnelRes.value) && personnelRes.value.length > 0) {
         // Ghép toàn bộ chỉnh sửa/xóa cục bộ chưa lưu TRƯỚC KHI cập nhật state và ghi localStorage
@@ -785,7 +790,10 @@ export default function App() {
       }
 
       // 5. Cấp ủy Chi bộ
-      if (filters.onlyCapUy && !(isPartyOfficial(p) || isBiThuChiBo(p))) {
+      const isCapUyMember = contactGroups.some(group => group.id === 'dai-dien-cap-uy')
+        ? (groupMemberships[String(p.id)] || []).includes('dai-dien-cap-uy')
+        : (isPartyOfficial(p) || isBiThuChiBo(p));
+      if (filters.onlyCapUy && !isCapUyMember) {
         return false;
       }
 
@@ -798,7 +806,7 @@ export default function App() {
           if (!isBanThuongTruc(p)) return false;
         } else if (filters.selectedDoanThe === 'BI_THU_CHI_BO') {
           // Hỗ trợ deep link cũ, nội dung chuyển vào nhóm Đại diện cấp ủy.
-          if (!(isPartyOfficial(p) || isBiThuChiBo(p))) return false;
+          if (!isCapUyMember) return false;
         } else if (filters.selectedDoanThe === 'CANH_SAT_KHU_VUC') {
           if (!isCanhSatKhuVuc(p)) return false;
         } else {
@@ -831,7 +839,8 @@ export default function App() {
       if (filters.onlyCapUy || filters.selectedDoanThe === 'BI_THU_CHI_BO' || filters.selectedDoanThe === 'GROUP:dai-dien-cap-uy') {
         const kpDiff = getKhuPhoNumber(a.khuPho) - getKhuPhoNumber(b.khuPho);
         if (kpDiff !== 0) return kpDiff;
-        const roleRank = (person: Personnel) => isBiThuChiBo(person) ? 0 : 1;
+        const roleRank = (person: Personnel) => groupDetails[String(person.id)]?.['dai-dien-cap-uy']?.sortRank
+          ?? (isBiThuChiBo(person) ? 1 : 2);
         const rankDiff = roleRank(a) - roleRank(b);
         if (rankDiff !== 0) return rankDiff;
         return (a.hoTen || '').localeCompare(b.hoTen || '', 'vi');
@@ -855,7 +864,7 @@ export default function App() {
 
       return getKhuPhoNumber(a.khuPho) - getKhuPhoNumber(b.khuPho);
     });
-  }, [personnelList, filters, groupMemberships]);
+  }, [personnelList, filters, groupMemberships, groupDetails, contactGroups]);
 
   // Handle Add/Edit Personnel
   const handleSavePersonnel = (person: Personnel) => {
@@ -1022,6 +1031,12 @@ export default function App() {
         {/* Quick Action Toolbar */}
         {activeTab === 'LIST' && (
           <div className="flex flex-wrap items-center justify-end gap-2 mb-3.5">
+            {contactGroups.length > 0 && (
+              <button type="button" onClick={() => setIsGroupManagerOpen(true)}
+                className="rounded-lg border border-red-200 bg-white px-3.5 py-1.5 text-xs font-bold text-red-900 hover:bg-red-50">
+                Quản lý nhóm liên hệ
+              </button>
+            )}
             {/* Add Personnel Button */}
             <button
               onClick={handleAddPersonnelClick}
@@ -1033,10 +1048,19 @@ export default function App() {
           </div>
         )}
 
+        {isGroupManagerOpen && (
+          <ContactGroupManager
+            personnelList={personnelList}
+            onClose={() => setIsGroupManagerOpen(false)}
+            onSaved={handleRefreshData}
+          />
+        )}
+
         {/* Top Summary Statistics Cards (Only in List view) */}
         {activeTab === 'LIST' && (
           <StatsOverview
             personnelList={personnelList}
+            capUyMembers={contactGroups.some(g => g.id === 'dai-dien-cap-uy') ? new Set(Object.keys(groupMemberships).filter(id => groupMemberships[id].includes('dai-dien-cap-uy'))) : undefined}
             currentFilterType={
               filters.selectedChucDanh === 'Chuyên viên' || filters.selectedDoanThe === 'CHUYEN_VIEN'
                 ? 'CHUYEN_VIEN'
@@ -1202,6 +1226,8 @@ export default function App() {
                       key={person.id}
                       personnel={person}
                       publicGroupNames={contactGroups.filter(group => (groupMemberships[String(person.id)] || []).includes(group.id)).map(group => group.name)}
+                      capUyGroupMember={(groupMemberships[String(person.id)] || []).includes('dai-dien-cap-uy')}
+                      capUyDisplayTitle={groupDetails[String(person.id)]?.['dai-dien-cap-uy']?.displayTitle}
                       onSelectPerson={(p) => setSelectedPersonForCall(p)}
                     />
                   ))
