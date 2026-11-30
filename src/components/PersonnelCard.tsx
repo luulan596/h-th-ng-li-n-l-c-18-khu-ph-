@@ -1,17 +1,20 @@
 import React, { useState } from 'react';
 import { Phone, MapPin, Award, Shield, Copy, Check, MessageCircle, AlertTriangle, Calendar, User, BadgeCheck } from 'lucide-react';
 import { Personnel } from '../types';
-import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isPartyOfficial, formatPhoneNumber, getTelLink, getZaloLink, getCombinedRole } from '../utils/helpers';
+import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isPartyOfficial, isBiThuChiBo, formatPhoneNumber, getTelLink, getZaloLink, getCombinedRole } from '../utils/helpers';
 
 interface PersonnelCardProps {
   personnel: Personnel;
   onSelectPerson: (person: Personnel) => void;
   onEditPerson?: (person: Personnel) => void;
+  /** Tên nhóm công khai từ danh mục động, không dùng để phân quyền. */
+  publicGroupNames?: string[];
 }
 
 export const PersonnelCard: React.FC<PersonnelCardProps> = ({
   personnel,
   onSelectPerson,
+  publicGroupNames = [],
 }) => {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
 
@@ -19,7 +22,11 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
   const isCV = isChuyenVien(personnel);
   const isLeader = isKeyLeader(personnel);
   const isDeputy = isDeputyLeader(personnel);
-  const isParty = isPartyOfficial(personnel);
+  // Bí thư Chi bộ dùng cùng phong cách và nhãn Cấp ủy Chi bộ.
+  const isParty = isPartyOfficial(personnel) || isBiThuChiBo(personnel);
+  // Nhóm liên hệ bổ sung sau này dùng chung typography + badge, không cần sửa component.
+  const extraGroupNames = publicGroupNames.filter(name => !['Bí thư Chi bộ', 'Đại diện cấp ủy', 'Cảnh sát khu vực'].includes(name));
+  const isDynamicGroup = extraGroupNames.length > 0;
 
   // Extract phone numbers with multi-phone support
   const phoneList: string[] = React.useMemo(() => {
@@ -54,7 +61,7 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
     ? 'border-l-4 border-amber-500 bg-gradient-to-r from-amber-50/80 via-white to-red-50/30 shadow-xs border-amber-200/80'
     : isDeputy
     ? 'border-l-4 border-red-700 bg-gradient-to-r from-red-50/60 via-white to-amber-50/30 shadow-xs border-red-200/60'
-    : isParty
+    : isParty || isDynamicGroup
     ? 'border-l-4 border-red-800 bg-gradient-to-r from-red-50/70 to-white shadow-xs border-red-200'
     : 'border-l-4 border-red-600 bg-white hover:bg-red-50/20';
 
@@ -66,7 +73,7 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
     ? 'bg-gradient-to-br from-amber-400 to-amber-500 text-red-950 border border-amber-400 shadow-xs'
     : isDeputy
     ? 'bg-gradient-to-br from-red-700 to-red-800 text-amber-300 border border-red-300 shadow-xs'
-    : isParty
+    : isParty || isDynamicGroup
     ? 'bg-red-800 text-amber-300 border border-amber-400/40 shadow-xs'
     : 'bg-red-50 text-red-800 border border-red-200';
 
@@ -82,7 +89,7 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
     ? 'text-[11px] font-bold text-amber-900 tracking-tight'
     : isDeputy
     ? 'text-[11px] font-bold text-red-900 tracking-tight'
-    : isParty
+    : isParty || isDynamicGroup
     ? 'text-[10.5px] font-bold text-red-800 tracking-tight'
     : 'text-[10.5px] font-medium text-slate-700 tracking-tight';
 
@@ -97,7 +104,7 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
           <div className="flex items-start gap-2.5 min-w-0">
             {/* Avatar Circle */}
             <div className={`flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full font-bold text-xs shadow-2xs ${avatarBgClass}`}>
-              {isBTT ? '⭐' : isCV ? <BadgeCheck className="w-4 h-4 text-indigo-600" /> : isLeader ? '👑' : isDeputy ? '🎖️' : isParty ? '🏛️' : '👤'}
+              {isBTT ? '⭐' : isCV ? <BadgeCheck className="w-4 h-4 text-indigo-600" /> : isLeader ? '👑' : isDeputy ? '🎖️' : isParty || isDynamicGroup ? '🏛️' : '👤'}
             </div>
 
             <div className="min-w-0 flex-1">
@@ -146,6 +153,12 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
                             {gender} {birthYear ? `• ${birthYear}` : ''}
                           </span>
                         )}
+                      {extraGroupNames.map(name => (
+                        <span key={name} className="text-[9.5px] font-bold px-2 py-0.5 bg-red-100 text-red-900 rounded-md border border-red-300 uppercase tracking-wider flex items-center gap-1">
+                          <Shield className="w-3 h-3 text-red-700 shrink-0" />
+                          {name}
+                        </span>
+                      ))}
                         {personnel.chucDanhKhac && (
                           <span className="text-[9.5px] font-bold px-2 py-0.5 bg-amber-100 text-amber-950 rounded-md border border-amber-300 flex items-center gap-1 truncate max-w-[210px] shadow-2xs">
                             <Award className="w-3 h-3 text-amber-700 shrink-0" />
