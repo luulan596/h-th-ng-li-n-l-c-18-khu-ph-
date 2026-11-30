@@ -37,7 +37,7 @@ export async function fetchContactCatalog(): Promise<ContactCatalog> {
   if (groupsResult.error || membersResult.error) {
     console.warn('[ContactCatalog] Không đọc được danh mục nhóm; giữ bộ lọc cũ.',
       groupsResult.error?.message || membersResult.error?.message);
-    return { groups: [], memberships: {} };
+    return { groups: [], memberships: {}, details: {}, independentContacts: [] };
   }
 
   const groups: ContactGroup[] = (groupsResult.data || []).map((g: any) => ({
