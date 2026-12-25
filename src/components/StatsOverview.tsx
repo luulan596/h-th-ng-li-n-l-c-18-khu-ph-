@@ -1,9 +1,9 @@
 import React from 'react';
 import { Personnel } from '../types';
-import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isPartyOfficial } from '../utils/helpers';
-import { Users, Award, Shield, UserCheck, Star, BadgeCheck } from 'lucide-react';
+import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isPartyOfficial, isOtherForce } from '../utils/helpers';
+import { Users, Award, Shield, UserCheck, Star, BadgeCheck, ShieldCheck } from 'lucide-react';
 
-export type QuickFilterType = 'BTT' | 'CHUYEN_VIEN' | 'TRUONG_BAN' | 'PHO_BAN' | 'CAP_UY' | 'ALL';
+export type QuickFilterType = 'BTT' | 'CHUYEN_VIEN' | 'TRUONG_BAN' | 'PHO_BAN' | 'CAP_UY' | 'OTHER_FORCE' | 'ALL';
 
 interface StatsOverviewProps {
   personnelList: Personnel[];
@@ -24,9 +24,10 @@ export const StatsOverview: React.FC<StatsOverviewProps> = ({
   const truongBanCount = personnelList.filter(isKeyLeader).length;
   const phoBanCount = personnelList.filter(isDeputyLeader).length;
   const capUyCount = personnelList.filter(isPartyOfficial).length;
+  const otherForceCount = personnelList.filter(isOtherForce).length;
 
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mb-3">
+    <div className={`grid grid-cols-2 sm:grid-cols-3 ${otherForceCount > 0 ? 'lg:grid-cols-7' : 'lg:grid-cols-6'} gap-2 mb-3`}>
       
       {/* Tất cả cán bộ */}
       <div
@@ -153,6 +154,29 @@ export const StatsOverview: React.FC<StatsOverviewProps> = ({
           {capUyCount}
         </span>
       </div>
+
+      {/* Lực lượng khác (Công an, An ninh cơ sở, ...) */}
+      {otherForceCount > 0 && (
+        <div
+          id="btn-filter-other-force"
+          onClick={() => onSelectQuickFilter('OTHER_FORCE')}
+          className={`flex items-center justify-between px-2.5 py-1.5 rounded-md border transition-all cursor-pointer select-none ${
+            currentFilterType === 'OTHER_FORCE'
+              ? 'bg-sky-700 text-white border-sky-800 shadow-sm ring-1 ring-sky-500'
+              : 'bg-sky-50/70 hover:bg-sky-100/70 text-sky-950 border-sky-200 border-l-3 border-l-sky-600'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <ShieldCheck className={`w-3.5 h-3.5 shrink-0 ${currentFilterType === 'OTHER_FORCE' ? 'text-sky-200' : 'text-sky-600'}`} />
+            <span className="font-bold tracking-tight truncate text-[11px] uppercase">Lực lượng khác</span>
+          </div>
+          <span className={`text-xs font-black px-1.5 py-0.5 rounded ml-1 shrink-0 ${
+            currentFilterType === 'OTHER_FORCE' ? 'bg-white text-sky-900' : 'bg-sky-600 text-white'
+          }`}>
+            {otherForceCount}
+          </span>
+        </div>
+      )}
 
     </div>
   );

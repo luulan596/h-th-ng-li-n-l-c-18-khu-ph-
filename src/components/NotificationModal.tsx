@@ -22,6 +22,7 @@ interface NotificationModalProps {
   onMarkItemAsRead: (id: string) => void;
   isNotificationGranted: boolean;
   onRequestPushPermission?: () => void;
+  onTestLocalPush?: () => void;
 }
 
 export const NotificationModal: React.FC<NotificationModalProps> = ({
@@ -32,7 +33,8 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
   onMarkAllAsRead,
   onMarkItemAsRead,
   isNotificationGranted,
-  onRequestPushPermission
+  onRequestPushPermission,
+  onTestLocalPush
 }) => {
   if (!isOpen) return null;
 
@@ -111,7 +113,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
               </span>
             </div>
 
-            {!isNotificationGranted && onRequestPushPermission && (
+            {!isNotificationGranted && onRequestPushPermission ? (
               <button
                 type="button"
                 onClick={onRequestPushPermission}
@@ -119,7 +121,15 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
               >
                 Bật thông báo ngay
               </button>
-            )}
+            ) : isNotificationGranted && onTestLocalPush ? (
+              <button
+                type="button"
+                onClick={onTestLocalPush}
+                className="px-2.5 py-1 bg-white/15 hover:bg-white/25 text-white border border-white/30 rounded-lg text-[11px] font-bold transition-all active:scale-95 cursor-pointer"
+              >
+                Gửi thử thông báo
+              </button>
+            ) : null}
           </div>
         </div>
 

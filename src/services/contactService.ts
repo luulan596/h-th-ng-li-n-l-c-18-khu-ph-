@@ -35,24 +35,33 @@ export async function fetchAllPersonnel(): Promise<Personnel[]> {
       if (data && data.length > 0) {
         console.log(`[ContactService] Đã tải thành công ${data.length} bản ghi nhân sự.`);
         // Map trường từ snake_case của database sang camelCase của frontend
-        const mappedData: Personnel[] = data.map((item: any) => ({
-          id: item.id || `p-${item.stt || Math.random()}`,
-          stt: item.stt || 0,
-          khuPho: item.khu_pho || item.khuPho || '',
-          hoTen: item.ho_ten || item.hoTen || '',
-          nam_sinh: item.nam_sinh || item.namSinh || '',
-          namSinhNam: item.nam_sinh_nam || item.namSinhNam || '',
-          namSinhNu: item.nam_sinh_nu || item.namSinhNu || '',
-          gender: item.gioi_tinh || item.gender || (item.nam_sinh_nam ? 'Nam' : item.nam_sinh_nu ? 'Nữ' : ''),
-          birthYear: item.nam_sinh_nam || item.nam_sinh_nu || item.birth_year || '',
-          chucDanhMatTran: item.chuc_danh_mat_tran || item.chucDanhMatTran || 'Thành viên',
-          chucDanhKhac: item.chuc_danh_khac || item.chucDanhKhac || '',
-          diaChi: item.dia_chi || item.diaChi || '',
-          soDienThoai: item.so_dien_thoai || item.soDienThoai || '',
-          isCapUy: item.is_cap_uy ?? item.isCapUy ?? false,
-          ghiChu: item.ghi_chu || item.ghiChu || '',
-          dataWarning: item.data_warning || item.dataWarning || '',
-        }));
+        const mappedData: Personnel[] = data.map((item: any, index: number) => {
+          const rawGender = String(item.gioi_tinh || item.gender || '').trim();
+          const rawBirth = item.nam_sinh ?? item.namSinh ?? item.birth_year ?? '';
+          const isMale = rawGender.toLowerCase() === 'nam';
+          const isFemale = rawGender.toLowerCase() === 'nữ' || rawGender.toLowerCase() === 'nu';
+          const namSinhNam = item.nam_sinh_nam || item.namSinhNam || (isMale && rawBirth ? rawBirth : '');
+          const namSinhNu = item.nam_sinh_nu || item.namSinhNu || (isFemale && rawBirth ? rawBirth : '');
+
+          return {
+            id: String(item.id ?? `p-${index + 1}`),
+            stt: Number(item.stt || index + 1),
+            khuPho: item.khu_pho || item.khuPho || '',
+            hoTen: item.ho_ten || item.hoTen || '',
+            nam_sinh: rawBirth || namSinhNam || namSinhNu || '',
+            namSinhNam,
+            namSinhNu,
+            gender: (isMale ? 'Nam' : isFemale ? 'Nữ' : (namSinhNam ? 'Nam' : namSinhNu ? 'Nữ' : '')) as Personnel['gender'],
+            birthYear: String(rawBirth || namSinhNam || namSinhNu || ''),
+            chucDanhMatTran: item.chuc_danh_mat_tran || item.chucDanhMatTran || 'Thành viên',
+            chucDanhKhac: item.chuc_danh_khac || item.chucDanhKhac || '',
+            diaChi: item.dia_chi || item.diaChi || '',
+            soDienThoai: item.so_dien_thoai || item.soDienThoai || '',
+            isCapUy: item.is_cap_uy ?? item.isCapUy ?? false,
+            ghiChu: item.ghi_chu || item.ghiChu || '',
+            dataWarning: item.data_warning || item.dataWarning || '',
+          };
+        });
 
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(mappedData));
         return mappedData;
@@ -191,47 +200,54 @@ export async function savePersonnel(person: Personnel): Promise<{ success: boole
   
   if (supabase) {
     try {
+      const resolvedBirthYear = person.nam_sinh || person.namSinhNam || person.namSinhNu || person.birthYear || null;
+      const resolvedGender = person.gender || (person.namSinhNam ? 'Nam' : person.namSinhNu ? 'Nữ' : null);
       const dbPayload = {
-        stt: person.stt,
-        khu_pho: person.khuPho,
+        khu_pho: person.khuPho || null,
         ho_ten: person.hoTen,
-        nam_sinh: person.nam_sinh || null,
-        nam_sinh_nam: person.namSinhNam || null,
-        nam_sinh_nu: person.namSinhNu || null,
-        gioi_tinh: person.gender || (person.namSinhNam ? 'Nam' : person.namSinhNu ? 'Nữ' : null),
-        chuc_danh_mat_tran: person.chucDanhMatTran,
-        chuc_danh_khac: person.chucDanhKhac,
-        dia_chi: person.diaChi,
-        so_dien_thoai: person.soDienThoai,
-        is_cap_uy: person.isCapUy,
-        ghi_chu: person.ghiChu,
+        nam_sinh: resolvedBirthYear ? String(resolvedBirthYear) : null,
+        gioi_tinh: resolvedGender,
+        chuc_danh_mat_tran: person.chucDanhMatTran || null,
+        chuc_danh_khac: person.chucDanhKhac || null,
+        dia_chi: person.diaChi || null,
+        so_dien_thoai: person.soDienThoai || null,
       };
 
       console.log('[ContactService] Đang lưu dữ liệu cán bộ:', person.hoTen);
 
-      if (person.id && !person.id.startsWith('temp-') && !person.id.startsWith('btt-') && !person.id.startsWith('kp')) {
+      const isNumericDbId = Boolean(person.id && /^\d+$/.test(String(person.id)));
+
+      if (isNumericDbId) {
         const { data, error } = await supabase
           .from('danh-ba')
           .update(dbPayload)
-          .eq('id', person.id)
+          .eq('id', Number(person.id))
           .select()
           .single();
         if (error) {
           console.error('[ContactService] Lỗi khi UPDATE:', error.message);
           throw error;
         }
-        return { success: true, data };
+        return { success: true, data: { ...person, id: String(data.id) } };
       } else {
+        // Bảng danh-ba dùng cột id bigint not-null không auto-increment -> tự tính nextId an toàn
+        const { data: maxRows } = await supabase
+          .from('danh-ba')
+          .select('id')
+          .order('id', { ascending: false })
+          .limit(1);
+        const nextId = (Number(maxRows?.[0]?.id) || 0) + 1;
+
         const { data, error } = await supabase
           .from('danh-ba')
-          .insert([dbPayload])
+          .insert([{ id: nextId, ...dbPayload }])
           .select()
           .single();
         if (error) {
           console.error('[ContactService] Lỗi khi INSERT:', error.message);
           throw error;
         }
-        return { success: true, data };
+        return { success: true, data: { ...person, id: String(data.id) } };
       }
     } catch (err: any) {
       console.error('[ContactService] Lỗi nghiêm trọng khi lưu dữ liệu:', err.message || err);
@@ -251,7 +267,8 @@ export async function deletePersonnel(id: string): Promise<boolean> {
   if (supabase) {
     try {
       console.log('[ContactService] Đang xóa cán bộ có ID:', id);
-      const { error } = await supabase.from('danh-ba').delete().eq('id', id);
+      const queryId = /^\d+$/.test(String(id)) ? Number(id) : id;
+      const { error } = await supabase.from('danh-ba').delete().eq('id', queryId);
       if (error) {
         console.error('[ContactService] Lỗi khi DELETE:', error.message);
         throw error;

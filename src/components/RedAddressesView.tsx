@@ -89,21 +89,17 @@ export const RedAddressesView: React.FC<RedAddressesViewProps> = ({
   onAddRedSite,
   onResetRedSites,
 }) => {
-  // Tự động kiểm tra cờ phiên bản dữ liệu RED_ASSET_VERSION = 'v2026_final'
+  // Đảm bảo không ghi đè dữ liệu Địa chỉ đỏ đã tải từ Supabase
   useEffect(() => {
     try {
       const storedVersion = localStorage.getItem(RED_ASSET_VERSION_KEY);
       if (storedVersion !== RED_ASSET_VERSION) {
         localStorage.setItem(RED_ASSET_VERSION_KEY, RED_ASSET_VERSION);
-        localStorage.setItem('mt_red_sites_data_v8', JSON.stringify(RED_ADDRESSES_DATA));
-        if (onResetRedSites) {
-          onResetRedSites();
-        }
       }
     } catch (e) {
       console.error('Error verifying RED_ASSET_VERSION:', e);
     }
-  }, [onResetRedSites]);
+  }, []);
 
   // Modal state for viewing details
   const [selectedSiteForPopup, setSelectedSiteForPopup] = useState<RedSite | null>(null);

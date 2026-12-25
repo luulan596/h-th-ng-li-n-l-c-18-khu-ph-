@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Phone, MapPin, Award, Shield, Copy, Check, MessageCircle, AlertTriangle, Calendar, User, BadgeCheck } from 'lucide-react';
+import { Phone, MapPin, Award, Shield, Copy, Check, MessageCircle, AlertTriangle, Calendar, User, BadgeCheck, Share2 } from 'lucide-react';
 import { Personnel } from '../types';
-import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isPartyOfficial, formatPhoneNumber, getTelLink, getZaloLink, getCombinedRole } from '../utils/helpers';
+import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isPartyOfficial, isOtherForce, getOtherForceName, formatPhoneNumber, getTelLink, getZaloLink, getCombinedRole } from '../utils/helpers';
 
 interface PersonnelCardProps {
   personnel: Personnel;
@@ -14,7 +14,10 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
   onSelectPerson,
 }) => {
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [sharedCopied, setSharedCopied] = useState(false);
 
+  const isForce = isOtherForce(personnel);
+  const forceLabel = getOtherForceName(personnel);
   const isBTT = isBanThuongTruc(personnel);
   const isCV = isChuyenVien(personnel);
   const isLeader = isKeyLeader(personnel);
@@ -45,8 +48,35 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
     }
   };
 
+  const handleQuickShare = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const unit = isForce
+      ? `${forceLabel}${personnel.khuPho ? ` - ${personnel.khuPho}` : ''}`
+      : isBTT
+      ? 'Ban Thường trực Phường'
+      : isCV
+      ? 'Cơ quan Mặt trận'
+      : personnel.khuPho || 'Phường Bình Tiên';
+    const text = `${personnel.hoTen} (${getCombinedRole(personnel)} - ${unit}): ${
+      phoneList.length > 0 ? phoneList.join(', ') : 'Chưa có SĐT'
+    }`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: `Liên hệ ${personnel.hoTen}`, text });
+        return;
+      } catch {
+        // fallback clipboard
+      }
+    }
+    navigator.clipboard.writeText(text);
+    setSharedCopied(true);
+    setTimeout(() => setSharedCopied(false), 2000);
+  };
+
   // Border & background scheme - Official Red & Gold Government Styling
-  const cardBorderClass = isBTT
+  const cardBorderClass = isForce
+    ? 'border-l-4 border-sky-600 bg-gradient-to-r from-sky-50/80 via-white to-blue-50/40 shadow-xs border-sky-200'
+    : isBTT
     ? 'border-l-4 border-amber-500 bg-gradient-to-r from-red-50 via-amber-50/70 to-white ring-1 ring-amber-400/50 shadow-xs'
     : isCV
     ? 'border-l-4 border-indigo-400 bg-gradient-to-r from-indigo-50/60 via-white to-slate-50/40 shadow-xs border-indigo-200'
@@ -58,7 +88,9 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
     ? 'border-l-4 border-red-800 bg-gradient-to-r from-red-50/70 to-white shadow-xs border-red-200'
     : 'border-l-4 border-red-600 bg-white hover:bg-red-50/20';
 
-  const avatarBgClass = isBTT
+  const avatarBgClass = isForce
+    ? 'bg-sky-100 text-sky-700 border border-sky-300 shadow-2xs'
+    : isBTT
     ? 'bg-gradient-to-br from-red-700 to-amber-600 text-amber-200 border border-amber-300 shadow-xs'
     : isCV
     ? 'bg-indigo-100 text-indigo-700 border border-indigo-200 shadow-2xs'
@@ -74,7 +106,9 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
     return getCombinedRole(personnel);
   };
 
-  const roleTextClass = isBTT
+  const roleTextClass = isForce
+    ? 'text-[11px] font-bold text-sky-900 tracking-tight'
+    : isBTT
     ? 'text-[11.5px] font-bold text-red-950 tracking-tight'
     : isCV
     ? 'text-[11px] font-bold text-indigo-900 tracking-tight'
@@ -97,7 +131,7 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
           <div className="flex items-start gap-2.5 min-w-0">
             {/* Avatar Circle */}
             <div className={`flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-full font-bold text-xs shadow-2xs ${avatarBgClass}`}>
-              {isBTT ? '⭐' : isCV ? <BadgeCheck className="w-4 h-4 text-indigo-600" /> : isLeader ? '👑' : isDeputy ? '🎖️' : isParty ? '🏛️' : '👤'}
+              {isForce ? <Shield className="w-4 h-4 text-sky-700" /> : isBTT ? '⭐' : isCV ? <BadgeCheck className="w-4 h-4 text-indigo-600" /> : isLeader ? '👑' : isDeputy ? '🎖️' : isParty ? '🏛️' : '👤'}
             </div>
 
             <div className="min-w-0 flex-1">
@@ -118,7 +152,19 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
             <>
               {/* Badges Row: Khu phố, Chức vụ kiêm nhiệm, Cấp ủy, Thông tin cá nhân */}
               <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
-                {isCV ? (
+                {isForce ? (
+                  <>
+                    <span className="text-[9.5px] font-extrabold px-2 py-0.5 bg-sky-700 text-white rounded-md border border-sky-800 uppercase tracking-wider shadow-2xs flex items-center gap-1">
+                      <Shield className="w-3 h-3 text-sky-200 shrink-0" />
+                      {forceLabel}
+                    </span>
+                    {personnel.khuPho && (
+                      <span className="text-[9.5px] font-bold px-2 py-0.5 bg-sky-100 text-sky-900 rounded-md border border-sky-300 uppercase tracking-wider">
+                        {personnel.khuPho}
+                      </span>
+                    )}
+                  </>
+                ) : isCV ? (
                   <span className="text-[9.5px] font-bold px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-md border border-indigo-200 uppercase tracking-wider shadow-2xs flex items-center gap-1">
                     <BadgeCheck className="w-3 h-3 text-indigo-600 shrink-0" />
                     Cơ quan Mặt trận
@@ -251,16 +297,29 @@ export const PersonnelCard: React.FC<PersonnelCardProps> = ({
                   </a>
 
                   {idx === 0 && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectPerson(personnel);
-                      }}
-                      className="p-1.5 bg-white hover:bg-red-50 text-red-900 border border-red-200 rounded-lg text-[10px] font-bold flex items-center justify-center shadow-2xs transition-colors ml-0.5"
-                      title="Xem chi tiết"
-                    >
-                      <User className="w-3.5 h-3.5 text-red-700" />
-                    </button>
+                    <>
+                      <button
+                        onClick={handleQuickShare}
+                        className={`p-1.5 rounded-lg text-[10px] font-bold flex items-center justify-center shadow-2xs transition-colors border cursor-pointer ${
+                          sharedCopied
+                            ? 'bg-emerald-600 text-white border-emerald-700'
+                            : 'bg-white hover:bg-amber-50 text-amber-700 border-amber-200'
+                        }`}
+                        title={sharedCopied ? 'Đã sao chép thông tin chia sẻ' : 'Chia sẻ nhanh liên hệ'}
+                      >
+                        {sharedCopied ? <Check className="w-3.5 h-3.5" /> : <Share2 className="w-3.5 h-3.5" />}
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectPerson(personnel);
+                        }}
+                        className="p-1.5 bg-white hover:bg-red-50 text-red-900 border border-red-200 rounded-lg text-[10px] font-bold flex items-center justify-center shadow-2xs transition-colors cursor-pointer"
+                        title="Xem chi tiết / Sửa / Xóa"
+                      >
+                        <User className="w-3.5 h-3.5 text-red-700" />
+                      </button>
+                    </>
                   )}
                 </div>
               </div>

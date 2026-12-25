@@ -11,3 +11,5 @@ export * from './monumentService';
 export * from './feedbackService';
 export * from './notificationService';
 export * from './documentService';
+export * from './religiousSiteService';
+export * from './hardshipSupportService';
