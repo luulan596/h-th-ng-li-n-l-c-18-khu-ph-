@@ -103,6 +103,7 @@ export default defineConfig(() => {
         workbox: {
           skipWaiting: true,
           clientsClaim: true,
+          importScripts: ['/push-sw.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: '/index.html',
           runtimeCaching: [
@@ -167,6 +168,14 @@ export default defineConfig(() => {
           chunkFileNames: 'assets/js/[name]-[hash].js',
           entryFileNames: 'assets/js/[name]-[hash].js',
           assetFileNames: 'assets/[ext]/[name]-[hash].[ext]',
+          manualChunks(id) {
+            if (id.includes('node_modules')) {
+              if (id.includes('leaflet')) return 'vendor-leaflet';
+              if (id.includes('xlsx')) return 'vendor-xlsx';
+              if (id.includes('@supabase')) return 'vendor-supabase';
+              if (id.includes('lucide-react') || id.includes('motion')) return 'vendor-ui';
+            }
+          },
         },
       },
     },

@@ -33,25 +33,37 @@ export async function fetchAllHeadquarters(): Promise<Headquarters[]> {
 
       if (data && data.length > 0) {
         console.log(`[MapService] Đã tải thành công ${data.length} điểm từ toadotruso.`);
-        const mapped: Headquarters[] = data.map((item: any) => ({
-          id: item.ma_tru_so || item.id || `hq-${Math.random()}`,
-          tenTruSo: (item.ten_tru_so === 'Ủy ban nhân dân Phường' || item.ma_tru_so === 'UBND' || item.id === 'ubnd-phuong')
-            ? 'ĐẢNG ỦY - HĐND - UBND - UBMTTQVN PHƯỜNG'
-            : (item.ten_tru_so || ''),
-          loaiTruSo: item.loai_diem === 'CO_QUAN' ? 'CO_QUAN' : (item.loai_diem === 'KHU_PHO' ? 'khu_pho' : item.loai_diem),
-          khuPhoThuocVong: item.khu_pho || item.khu_pho_thuoc_vong || '',
-          diaChi: item.dia_chi || '',
-          soDienThoai: item.so_dien_thoai || '',
-          gioLamViec: item.gio_lam_viec || '07:30 - 17:00 (Thứ 2 - Thứ 6)',
-          canBoPhuTrach: item.can_bo_phu_trach || '',
-          chucVuCanBo: item.chuc_vu_can_bo || '',
-          ma_tru_so: item.ma_tru_so || '',
-          toaDo: {
-            lat: Number(item.latitude || item.lat || 10.748),
-            lng: Number(item.longitude || item.lng || 106.650),
-          },
-          moTaChucNang: item.mo_ta_chuc_nang || '',
-        }));
+        const mapped: Headquarters[] = data.map((item: any) => {
+          const maTruSo = String(item.ma_tru_so || item.id || '').trim();
+          const loaiDiemRaw = String(item.loai_diem || '').trim().toUpperCase();
+          const isKhuPho =
+            loaiDiemRaw === 'KHU_PHO' ||
+            Boolean(item.khu_pho) ||
+            /^KP\d+/i.test(maTruSo);
+
+          return {
+            id: maTruSo || `hq-${Math.random()}`,
+            tenTruSo: (item.ten_tru_so === 'Ủy ban nhân dân Phường' || maTruSo === 'UBND' || item.id === 'ubnd-phuong')
+              ? 'ĐẢNG ỦY - HĐND - UBND - UBMTTQVN PHƯỜNG'
+              : (item.ten_tru_so || ''),
+            loaiDiem: loaiDiemRaw || (isKhuPho ? 'KHU_PHO' : 'CO_QUAN'),
+            loaiTruSo: (isKhuPho ? 'khu_pho' : 'CO_QUAN') as any,
+            khuPho: item.khu_pho || '',
+            khuPhoThuocVong: item.khu_pho || item.khu_pho_thuoc_vong || '',
+            diaChi: item.dia_chi || '',
+            soDienThoai: item.so_dien_thoai || '',
+            updatedAt: item.updated_at || '',
+            gioLamViec: item.gio_lam_viec || '07:30 - 17:00 (Thứ 2 - Thứ 6)',
+            canBoPhuTrach: item.can_bo_phu_trach || '',
+            chucVuCanBo: item.chuc_vu_can_bo || '',
+            ma_tru_so: maTruSo,
+            toaDo: {
+              lat: Number(item.latitude || item.lat || 10.748),
+              lng: Number(item.longitude || item.lng || 106.650),
+            },
+            moTaChucNang: item.mo_ta_chuc_nang || '',
+          };
+        });
 
         localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(mapped));
         return mapped;
@@ -118,18 +130,15 @@ export async function saveHeadquarters(headquarters: Headquarters): Promise<bool
   if (supabase) {
     try {
       const payload = {
-        ma_tru_so: headquarters.id,
+        ma_tru_so: headquarters.ma_tru_so || headquarters.id,
         ten_tru_so: headquarters.tenTruSo,
         loai_diem: (headquarters.loaiTruSo as string) === 'CO_QUAN' || headquarters.loaiDiem === 'CO_QUAN' ? 'CO_QUAN' : (headquarters.loaiTruSo === 'khu_pho' ? 'KHU_PHO' : (headquarters.loaiTruSo || 'KHU_PHO')),
-        khu_pho: headquarters.khuPhoThuocVong,
-        dia_chi: headquarters.diaChi,
-        so_dien_thoai: headquarters.soDienThoai,
-        gio_lam_viec: headquarters.gioLamViec,
-        can_bo_phu_trach: headquarters.canBoPhuTrach,
-        chuc_vu_can_bo: headquarters.chucVuCanBo,
+        khu_pho: headquarters.khuPhoThuocVong || headquarters.khuPho || null,
+        dia_chi: headquarters.diaChi || null,
+        so_dien_thoai: headquarters.soDienThoai || null,
         latitude: headquarters.toaDo.lat,
         longitude: headquarters.toaDo.lng,
-        mo_ta_chuc_nang: headquarters.moTaChucNang,
+        updated_at: new Date().toISOString(),
       };
 
       console.log('[MapService] Đang cập nhật tọa độ cho:', headquarters.tenTruSo);

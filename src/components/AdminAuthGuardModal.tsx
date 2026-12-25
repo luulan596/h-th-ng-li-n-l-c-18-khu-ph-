@@ -29,7 +29,7 @@ export interface AdminAuthGuardModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
-  actionType?: 'ADD_PERSONNEL' | 'ADD_RED_SITE' | 'RESET_RED_SITES' | 'GENERAL';
+  actionType?: 'ADD_PERSONNEL' | 'EDIT_PERSONNEL' | 'DELETE_PERSONNEL' | 'ADD_OTHER_FORCE' | 'ADD_RED_SITE' | 'RESET_RED_SITES' | 'GENERAL';
   title?: string;
 }
 
@@ -71,6 +71,12 @@ export const AdminAuthGuardModal: React.FC<AdminAuthGuardModalProps> = ({
     } else {
       if (actionType === 'ADD_PERSONNEL') {
         setErrorMessage('Mật khẩu không chính xác. Bạn không có quyền thêm cán bộ!');
+      } else if (actionType === 'EDIT_PERSONNEL') {
+        setErrorMessage('Mật khẩu không chính xác. Bạn không có quyền sửa thông tin cán bộ!');
+      } else if (actionType === 'DELETE_PERSONNEL') {
+        setErrorMessage('Mật khẩu không chính xác. Bạn không có quyền xóa cán bộ!');
+      } else if (actionType === 'ADD_OTHER_FORCE') {
+        setErrorMessage('Mật khẩu không chính xác. Bạn không có quyền thêm lực lượng khác!');
       } else if (actionType === 'ADD_RED_SITE') {
         setErrorMessage('Mật khẩu không chính xác. Bạn không có quyền thêm địa chỉ đỏ!');
       } else if (actionType === 'RESET_RED_SITES') {

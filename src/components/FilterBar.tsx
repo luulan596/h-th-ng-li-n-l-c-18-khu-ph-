@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Search, RefreshCcw } from 'lucide-react';
 import { FilterState, Personnel } from '../types';
-import { removeVietnameseTones } from '../utils/helpers';
+import { removeVietnameseTones, isOtherForce, getOtherForceName } from '../utils/helpers';
 
 interface FilterBarProps {
   filters: FilterState;
@@ -34,19 +34,35 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   availableKhuPhoList = [],
   personnelList = [],
 }) => {
-  // Tạo danh sách Ngành/Đoàn thể động dựa trên dữ liệu hiện có (loại bỏ BTT, Công an, Quân sự)
+  // Tạo danh sách Ngành/Đoàn thể + Lực lượng khác động dựa trên dữ liệu hiện có
   const dynamicNganhOptions = useMemo(() => {
-    // Chỉ lấy các ngành có ít nhất 1 người trong dữ liệu hiện tại
     const activeOptions = ORGANIZATION_KEYWORDS.filter(org => {
       return personnelList.some(p => {
+        if (isOtherForce(p)) return false;
         const cdk = removeVietnameseTones(p.chucDanhKhac || '').toLowerCase();
-        return org.keywords.some(kw => removeVietnameseTones(kw).toLowerCase().includes(cdk) || cdk.includes(removeVietnameseTones(kw).toLowerCase()));
+        return org.keywords.some(kw => cdk.includes(removeVietnameseTones(kw).toLowerCase()));
       });
     });
 
+    // Tự động gom các tên Lực lượng khác đã thêm (VD: Công an, An ninh cơ sở...)
+    const forceNames = Array.from(
+      new Set(
+        personnelList
+          .filter(isOtherForce)
+          .map(getOtherForceName)
+          .filter(Boolean)
+      )
+    );
+
+    const forceOptions = forceNames.map((name) => ({
+      value: `FORCE:${name}`,
+      label: `🛡️ Lực lượng: ${name}`,
+    }));
+
     return [
-      { value: 'ALL', label: 'Tất cả Ngành' },
-      ...activeOptions
+      { value: 'ALL', label: 'Tất cả Ngành / Lực lượng' },
+      ...activeOptions,
+      ...forceOptions,
     ];
   }, [personnelList]);
 
@@ -120,9 +136,9 @@ export const FilterBar: React.FC<FilterBarProps> = ({
           </select>
         </div>
 
-        {/* Ngành Filter */}
+        {/* Ngành / Lực lượng Filter */}
         <div className="flex flex-col gap-1">
-          <label className="text-[10px] font-bold text-slate-500 uppercase px-1 tracking-wider">Ngành / Đoàn thể</label>
+          <label className="text-[10px] font-bold text-slate-500 uppercase px-1 tracking-wider">Ngành / Lực lượng</label>
           <select
             value={filters.selectedDoanThe}
             onChange={(e) => onFilterChange({ selectedDoanThe: e.target.value })}

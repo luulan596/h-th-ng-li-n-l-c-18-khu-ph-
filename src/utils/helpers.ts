@@ -21,8 +21,24 @@ export function removeVietnameseTones(input: any): string {
   return result.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
-export function isChuyenVien(p: Personnel): boolean {
+export const OTHER_FORCE_PREFIX = 'Lực lượng:';
+
+export function isOtherForce(p: Personnel): boolean {
   if (!p) return false;
+  const cdRaw = String((p as any).chuc_danh_mat_tran || p.chucDanhMatTran || '').trim();
+  const cdNoTone = removeVietnameseTones(cdRaw).toLowerCase();
+  return cdNoTone.startsWith('luc luong:');
+}
+
+export function getOtherForceName(p: Personnel): string {
+  if (!isOtherForce(p)) return '';
+  const cdRaw = String((p as any).chuc_danh_mat_tran || p.chucDanhMatTran || '').trim();
+  const colonIdx = cdRaw.indexOf(':');
+  return colonIdx >= 0 ? cdRaw.slice(colonIdx + 1).trim() : cdRaw;
+}
+
+export function isChuyenVien(p: Personnel): boolean {
+  if (!p || isOtherForce(p)) return false;
   const cdRaw = String((p as any).chuc_danh_mat_tran || p.chucDanhMatTran || '').toLowerCase().trim();
   const cdkRaw = String((p as any).chuc_danh_khac || p.chucDanhKhac || '').toLowerCase().trim();
   const id = String(p.id || '').toLowerCase();
@@ -36,7 +52,7 @@ export function isChuyenVien(p: Personnel): boolean {
 }
 
 export function isBanThuongTruc(p: Personnel): boolean {
-  if (!p) return false;
+  if (!p || isOtherForce(p)) return false;
   if (isChuyenVien(p)) return false;
 
   const cdRaw = String((p as any).chuc_danh_mat_tran || p.chucDanhMatTran || '').toLowerCase().trim();
@@ -74,6 +90,14 @@ export function isBanThuongTruc(p: Personnel): boolean {
  */
 export function getCombinedRole(p: Personnel): string {
   if (!p) return 'Thành viên';
+  if (isOtherForce(p)) {
+    const forceName = getOtherForceName(p);
+    const cdKhacRaw = String((p as any).chuc_danh_khac || p.chucDanhKhac || '').trim();
+    if (cdKhacRaw && cdKhacRaw !== 'null' && cdKhacRaw !== 'undefined') {
+      return `${cdKhacRaw} • ${forceName}`;
+    }
+    return forceName || 'Lực lượng phối hợp';
+  }
   const cdMatTranRaw = String((p as any).chuc_danh_mat_tran || p.chucDanhMatTran || '').trim();
   const cdKhacRaw = String((p as any).chuc_danh_khac || p.chucDanhKhac || '').trim();
 
@@ -93,7 +117,7 @@ export function getCombinedRole(p: Personnel): string {
 }
 
 export function isKeyLeader(p: Personnel): boolean {
-  if (isBanThuongTruc(p) || isChuyenVien(p)) return false;
+  if (isOtherForce(p) || isBanThuongTruc(p) || isChuyenVien(p)) return false;
   const cd = removeVietnameseTones(p.chucDanhMatTran || '').trim().toLowerCase();
   const isTruong = cd === 'truong ban' || cd === 'tb' || cd === 'truong ban ctmt' || cd.startsWith('truong ban') || (cd.startsWith('truong') && !cd.includes('chi hoi'));
   const isPho = cd.includes('pho') || cd.includes('p.') || cd.startsWith('p ');
@@ -101,7 +125,7 @@ export function isKeyLeader(p: Personnel): boolean {
 }
 
 export function isDeputyLeader(p: Personnel): boolean {
-  if (isBanThuongTruc(p) || isChuyenVien(p)) return false;
+  if (isOtherForce(p) || isBanThuongTruc(p) || isChuyenVien(p)) return false;
   const cd = removeVietnameseTones(p.chucDanhMatTran || '').trim().toLowerCase();
   return (
     cd.includes('pho') ||
@@ -111,7 +135,7 @@ export function isDeputyLeader(p: Personnel): boolean {
 }
 
 export function isPartyOfficial(p: Personnel): boolean {
-  if (isBanThuongTruc(p) || isChuyenVien(p)) return false;
+  if (isOtherForce(p) || isBanThuongTruc(p) || isChuyenVien(p)) return false;
   if (isKeyLeader(p)) return false;
   if (isDeputyLeader(p)) return false;
 
@@ -137,7 +161,7 @@ export function isPartyOfficial(p: Personnel): boolean {
 }
 
 export function isThanhVien(p: Personnel): boolean {
-  if (isBanThuongTruc(p) || isChuyenVien(p)) return false;
+  if (isOtherForce(p) || isBanThuongTruc(p) || isChuyenVien(p)) return false;
   return !isKeyLeader(p) && !isDeputyLeader(p) && !isPartyOfficial(p);
 }
 

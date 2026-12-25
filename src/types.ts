@@ -41,6 +41,32 @@ export interface Headquarters {
   ma_tru_so?: string;
 }
 
+export type ReligiousGroup = 'Cơ sở Tôn giáo' | 'Cơ sở Tín ngưỡng';
+
+export interface ReligiousBeliefSite {
+  id: string;
+  stt: number;
+  name: string;
+  nhom_lon: ReligiousGroup;
+  loai_co_so:
+    | 'Chùa'
+    | 'Niệm phật đường'
+    | 'Tịnh xá'
+    | 'Tịnh thất'
+    | 'Công giáo'
+    | 'Tin Lành'
+    | 'Hồi giáo'
+    | 'Miếu'
+    | 'Đình, Đền thờ';
+  address: string;
+  khu_pho: string;
+  nguoi_chu_quan?: string;
+  lien_he?: string;
+  qr_url: string | null;
+  lat: number | null;
+  lng: number | null;
+}
+
 export interface RedSite {
   id: string;
   name: string;

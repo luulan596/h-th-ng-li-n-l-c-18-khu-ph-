@@ -15,21 +15,32 @@ import { ExcelImportModal } from './components/ExcelImportModal';
 import { DemocraticMailboxView } from './components/DemocraticMailboxView';
 import { OverviewView } from './components/OverviewView';
 import { UtilitiesView } from './components/UtilitiesView';
+import { NotificationModal } from './components/NotificationModal';
 import { AdminAuthGuardModal, checkIsAdmin } from './components/AdminAuthGuardModal';
 import {
   fetchAllPersonnel,
   fetchAllHeadquarters,
   fetchAllRedSites,
+  savePersonnel,
+  deletePersonnel,
+  saveRedSite,
   registerPushSubscriber,
   startNotificationBackgroundScheduler,
+  getInAppNotifications,
+  getUnreadNotificationCount,
+  markNotificationAsRead,
+  markAllNotificationsAsRead,
+  saveInAppNotification,
+  playNotificationSound,
+  InAppNotificationItem,
   VAPID_PUBLIC_KEY,
   urlBase64ToUint8Array
 } from './services';
 
 import { Personnel, FilterState, SyncStatus, Headquarters, RedSite, TabType } from './types';
 import { INITIAL_PERSONNEL_DATA, BAN_THUONG_TRUC_DATA, ADMINISTRATIVE_HEADQUARTERS, INITIAL_RED_SITES_DATA } from './data/initialData';
-import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isThanhVien, isPartyOfficial, removeVietnameseTones } from './utils/helpers';
-import { Grid, Table, Plus, Download, RefreshCw, Database, MapPin, Users, Landmark, FileSpreadsheet, RotateCcw, Mail, BarChart3, Bell } from 'lucide-react';
+import { isBanThuongTruc, isChuyenVien, isKeyLeader, isDeputyLeader, isThanhVien, isPartyOfficial, isOtherForce, getOtherForceName, removeVietnameseTones } from './utils/helpers';
+import { Grid, Table, Plus, Download, RefreshCw, Database, MapPin, Users, Landmark, FileSpreadsheet, RotateCcw, Mail, BarChart3, Bell, ShieldPlus, CheckCircle2 } from 'lucide-react';
 
 export default function App() {
   // --- Persistent Local & Google Sheet Data State ---
@@ -156,21 +167,86 @@ export default function App() {
   const [isAppsScriptModalOpen, setIsAppsScriptModalOpen] = useState(false);
   const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
+  const [formModalMode, setFormModalMode] = useState<'PERSONNEL' | 'OTHER_FORCE'>('PERSONNEL');
   const [editingPersonnel, setEditingPersonnel] = useState<Personnel | null>(null);
   const [isAdminAuthModalOpen, setIsAdminAuthModalOpen] = useState(false);
+  const [pendingAdminAction, setPendingAdminAction] = useState<{
+    type: 'ADD_PERSONNEL' | 'ADD_OTHER_FORCE' | 'EDIT_PERSONNEL' | 'DELETE_PERSONNEL';
+    target?: Personnel;
+  } | null>(null);
+  const [appToast, setAppToast] = useState<string | null>(null);
+
+  const showAppToast = (msg: string) => {
+    setAppToast(msg);
+    setTimeout(() => setAppToast(null), 3200);
+  };
+
+  const existingForceNames = useMemo(() => {
+    return Array.from(new Set(personnelList.filter(isOtherForce).map(getOtherForceName).filter(Boolean)));
+  }, [personnelList]);
 
   const handleAddPersonnelClick = () => {
     if (checkIsAdmin()) {
       setEditingPersonnel(null);
+      setFormModalMode('PERSONNEL');
       setIsFormModalOpen(true);
     } else {
+      setPendingAdminAction({ type: 'ADD_PERSONNEL' });
+      setIsAdminAuthModalOpen(true);
+    }
+  };
+
+  const handleAddOtherForceClick = () => {
+    if (checkIsAdmin()) {
+      setEditingPersonnel(null);
+      setFormModalMode('OTHER_FORCE');
+      setIsFormModalOpen(true);
+    } else {
+      setPendingAdminAction({ type: 'ADD_OTHER_FORCE' });
+      setIsAdminAuthModalOpen(true);
+    }
+  };
+
+  const handleRequestEditPersonnel = (person: Personnel) => {
+    setSelectedPersonForCall(null);
+    if (checkIsAdmin()) {
+      setEditingPersonnel(person);
+      setFormModalMode(isOtherForce(person) ? 'OTHER_FORCE' : 'PERSONNEL');
+      setIsFormModalOpen(true);
+    } else {
+      setPendingAdminAction({ type: 'EDIT_PERSONNEL', target: person });
+      setIsAdminAuthModalOpen(true);
+    }
+  };
+
+  const handleRequestDeletePersonnel = (person: Personnel) => {
+    setSelectedPersonForCall(null);
+    if (checkIsAdmin()) {
+      handleDeletePersonnel(person);
+    } else {
+      setPendingAdminAction({ type: 'DELETE_PERSONNEL', target: person });
       setIsAdminAuthModalOpen(true);
     }
   };
 
   const handleAdminAuthSuccess = () => {
-    setEditingPersonnel(null);
-    setIsFormModalOpen(true);
+    const action = pendingAdminAction;
+    setPendingAdminAction(null);
+    if (!action || action.type === 'ADD_PERSONNEL') {
+      setEditingPersonnel(null);
+      setFormModalMode('PERSONNEL');
+      setIsFormModalOpen(true);
+    } else if (action.type === 'ADD_OTHER_FORCE') {
+      setEditingPersonnel(null);
+      setFormModalMode('OTHER_FORCE');
+      setIsFormModalOpen(true);
+    } else if (action.type === 'EDIT_PERSONNEL' && action.target) {
+      setEditingPersonnel(action.target);
+      setFormModalMode(isOtherForce(action.target) ? 'OTHER_FORCE' : 'PERSONNEL');
+      setIsFormModalOpen(true);
+    } else if (action.type === 'DELETE_PERSONNEL' && action.target) {
+      handleDeletePersonnel(action.target);
+    }
   };
 
   // --- Notification System States & Mechanism ---
@@ -179,6 +255,91 @@ export default function App() {
   });
   const [showNotificationBanner, setShowNotificationBanner] = useState(false);
   const [isSadChibi, setIsSadChibi] = useState(false);
+  const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
+  const [inAppNotifications, setInAppNotifications] = useState<InAppNotificationItem[]>(() => getInAppNotifications());
+  const [unreadNotifCount, setUnreadNotifCount] = useState<number>(() => getUnreadNotificationCount());
+
+  const refreshInAppNotifications = () => {
+    setInAppNotifications(getInAppNotifications());
+    setUnreadNotifCount(getUnreadNotificationCount());
+  };
+
+  useEffect(() => {
+    const handleNotifChange = () => refreshInAppNotifications();
+    window.addEventListener('mttq_new_notification', handleNotifChange);
+    window.addEventListener('mttq_notification_read_changed', handleNotifChange);
+
+    let bc: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel('mttq_notifications');
+        bc.onmessage = () => refreshInAppNotifications();
+      } catch {
+        // ignore
+      }
+    }
+
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'PUSH_RECEIVED' && event.data?.notification) {
+        const n = event.data.notification;
+        saveInAppNotification({
+          id: String(n.id || `push-${Date.now()}`),
+          tieu_de: n.tieu_de || n.title || 'Thông báo Mặt trận',
+          noi_dung: n.noi_dung || n.body || '',
+          dia_diem: n.dia_diem || '',
+          thoi_gian_gui: n.thoi_gian_gui || '',
+          created_at: n.created_at || new Date().toISOString(),
+          type: 'URGENT',
+        });
+        playNotificationSound();
+        refreshInAppNotifications();
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    }
+
+    return () => {
+      window.removeEventListener('mttq_new_notification', handleNotifChange);
+      window.removeEventListener('mttq_notification_read_changed', handleNotifChange);
+      if (bc) {
+        try { bc.close(); } catch {}
+      }
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, []);
+
+  const handleTestLocalPush = async () => {
+    playTingSound();
+    const title = 'Thử nghiệm Web Push — MTTQ Phường Bình Tiên';
+    const body = 'Hệ thống thông báo đẩy trên thiết bị này đang hoạt động bình thường!';
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.ready;
+        if (reg && 'showNotification' in reg) {
+          await reg.showNotification(title, {
+            body,
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
+            tag: `test-push-${Date.now()}`,
+            data: { url: '/' },
+          });
+          showAppToast('Đã gửi thông báo thử nghiệm thành công!');
+          return;
+        }
+      }
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        new Notification(title, { body, icon: '/pwa-192x192.png' });
+        showAppToast('Đã gửi thông báo thử nghiệm thành công!');
+      }
+    } catch (err) {
+      console.warn('[Push] Lỗi gửi thử thông báo:', err);
+      showAppToast('Không thể phát thông báo thử trên trình duyệt này.');
+    }
+  };
 
   // Trigger floating notification banner after 1.5 seconds if not dismissed
   useEffect(() => {
@@ -451,22 +612,60 @@ export default function App() {
         return true;
       }
 
+      // 0c. BỘ LỌC LỰC LƯỢNG KHÁC: Khi bấm nút LỰC LƯỢNG KHÁC hoặc chọn 1 lực lượng cụ thể trong dropdown
+      const isFilterOtherForce =
+        filters.selectedChucDanh === 'OTHER_FORCE' ||
+        filters.selectedDoanThe === 'OTHER_FORCE' ||
+        String(filters.selectedDoanThe || '').startsWith('FORCE:');
+      if (isFilterOtherForce) {
+        if (!isOtherForce(p)) return false;
+
+        if (String(filters.selectedDoanThe || '').startsWith('FORCE:')) {
+          const targetForce = String(filters.selectedDoanThe).slice('FORCE:'.length).trim().toLowerCase();
+          if (getOtherForceName(p).toLowerCase() !== targetForce) return false;
+        }
+
+        if (filters.selectedKhuPho !== 'ALL') {
+          if (String(p.khuPho || '') !== filters.selectedKhuPho) return false;
+        }
+
+        if (filters.searchQuery.trim()) {
+          const rawQ = filters.searchQuery.trim();
+          const query = removeVietnameseTones(rawQ).toLowerCase();
+          const nameClean = removeVietnameseTones(p.hoTen).toLowerCase();
+          const forceClean = removeVietnameseTones(getOtherForceName(p)).toLowerCase();
+          const phoneClean = String(p.soDienThoai || '').replace(/\D/g, '');
+          const queryDigits = query.replace(/\D/g, '');
+          const matchName = nameClean.includes(query) || forceClean.includes(query);
+          const matchPhone = queryDigits.length >= 3 && phoneClean.includes(queryDigits);
+          if (!matchName && !matchPhone) return false;
+        }
+
+        return true;
+      }
+
       // 1. Nếu ô tìm kiếm có chữ -> CHỈ tìm theo Họ Tên, Số Điện Thoại hoặc Viết tắt Khu Phố
       if (filters.searchQuery.trim()) {
         const rawQ = filters.searchQuery.trim();
         const query = removeVietnameseTones(rawQ).toLowerCase();
         
-        // a. TÌM THEO HỌ TÊN (So sánh chính xác từng từ độc lập)
+        // a. TÌM THEO HỌ TÊN (Hỗ trợ cả tìm theo 1 từ lẫn tìm đầy đủ nhiều từ họ tên)
         const nameClean = removeVietnameseTones(p.hoTen).toLowerCase();
-        const nameWords = nameClean.split(/\s+/).filter(Boolean);
-        const matchName = nameWords.some(word => {
-          if (word === query) return true;
-          if (word.startsWith(query)) {
-            if (query === 'huy' && word === 'huynh') return false;
-            return true;
-          }
-          return false;
-        });
+        const queryWords = query.split(/\s+/).filter(Boolean);
+        let matchName = false;
+        if (queryWords.length > 1) {
+          matchName = nameClean.includes(query);
+        } else {
+          const nameWords = nameClean.split(/\s+/).filter(Boolean);
+          matchName = nameWords.some(word => {
+            if (word === query) return true;
+            if (word.startsWith(query)) {
+              if (query === 'huy' && word === 'huynh') return false;
+              return true;
+            }
+            return false;
+          });
+        }
 
         // b. TÌM THEO SỐ ĐIỆN THOẠI
         const phoneClean = String(p.soDienThoai || '').replace(/\D/g, '');
@@ -545,6 +744,7 @@ export default function App() {
         if (isChuyenVien(person)) return 1;
         if (isKeyLeader(person)) return 2;
         if (isDeputyLeader(person)) return 3;
+        if (isOtherForce(person)) return 5;
         return 4;
       };
       const roleDiff = getRolePriority(a) - getRolePriority(b);
@@ -557,7 +757,7 @@ export default function App() {
   }, [personnelList, filters]);
 
   // Handle Add/Edit Personnel
-  const handleSavePersonnel = (person: Personnel) => {
+  const handleSavePersonnel = async (person: Personnel) => {
     let isUpdate = false;
     setPersonnelList((prev) => {
       const existsIndex = prev.findIndex((p) => p.id === person.id);
@@ -571,6 +771,20 @@ export default function App() {
       }
     });
 
+    // Đồng bộ trực tiếp lên Supabase bảng `danh-ba`
+    try {
+      const res = await savePersonnel(person);
+      if (res.success && res.data?.id) {
+        const savedId = String(res.data.id);
+        setPersonnelList((prev) => prev.map((p) => (p.id === person.id ? { ...p, id: savedId } : p)));
+        showAppToast(isUpdate ? `Đã cập nhật ${person.hoTen} lên Supabase!` : `Đã thêm ${person.hoTen} vào danh bạ Supabase!`);
+      } else {
+        showAppToast('Đã lưu cục bộ (chưa đồng bộ được máy chủ Supabase).');
+      }
+    } catch (e) {
+      console.warn('Supabase savePersonnel error:', e);
+    }
+
     // If connected to Apps Script, send POST
     if (syncStatus.webAppUrl) {
       fetch(syncStatus.webAppUrl, {
@@ -581,8 +795,17 @@ export default function App() {
   };
 
   // Handle Delete Personnel
-  const handleDeletePersonnel = (person: Personnel) => {
+  const handleDeletePersonnel = async (person: Personnel) => {
     setPersonnelList((prev) => prev.filter((p) => p.id !== person.id));
+
+    try {
+      const ok = await deletePersonnel(person.id);
+      if (ok) {
+        showAppToast(`Đã xóa ${person.hoTen} khỏi danh bạ Supabase!`);
+      }
+    } catch (e) {
+      console.warn('Supabase deletePersonnel error:', e);
+    }
 
     if (syncStatus.webAppUrl) {
       fetch(syncStatus.webAppUrl, {
@@ -650,14 +873,11 @@ export default function App() {
           onRefreshData={() => fetchFromGoogleSheet()}
           onOpenFeedback={() => setActiveTab('FEEDBACK')}
           onOpenNotification={() => {
-            if (isNotificationGranted) {
-              alert('Hệ thống thông báo Mặt trận đã được kích hoạt. Bạn sẽ nhận được các thông báo khẩn và nhắc lịch công tác.');
-            } else {
-              setShowNotificationBanner(true);
-              setIsSadChibi(false);
-            }
+            refreshInAppNotifications();
+            setIsNotificationModalOpen(true);
           }}
           isNotificationGranted={isNotificationGranted}
+          unreadCount={unreadNotifCount}
           totalPersonnel={personnelList.length}
           totalKhuPho={18}
         />
@@ -676,6 +896,15 @@ export default function App() {
         {/* Quick Action Toolbar */}
         {activeTab === 'LIST' && (
           <div className="flex flex-wrap items-center justify-end gap-2 mb-3.5">
+            {/* Add Other Force Button */}
+            <button
+              onClick={handleAddOtherForceClick}
+              className="px-3.5 py-1.5 bg-sky-700 hover:bg-sky-800 text-white rounded-lg text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer"
+            >
+              <ShieldPlus className="w-3.5 h-3.5" />
+              <span>THÊM LỰC LƯỢNG KHÁC</span>
+            </button>
+
             {/* Add Personnel Button */}
             <button
               onClick={handleAddPersonnelClick}
@@ -700,6 +929,8 @@ export default function App() {
                 ? 'TRUONG_BAN'
                 : filters.selectedChucDanh === 'Phó Trưởng ban'
                 ? 'PHO_BAN'
+                : filters.selectedChucDanh === 'OTHER_FORCE' || filters.selectedDoanThe === 'OTHER_FORCE' || String(filters.selectedDoanThe || '').startsWith('FORCE:')
+                ? 'OTHER_FORCE'
                 : filters.onlyCapUy
                 ? 'CAP_UY'
                 : 'ALL'
@@ -707,6 +938,15 @@ export default function App() {
             onSelectQuickFilter={(type) => {
               if (type === 'ALL') {
                 setFilters(prev => ({ ...prev, searchQuery: '', selectedKhuPho: 'ALL', selectedChucDanh: 'ALL', selectedDoanThe: 'ALL', onlyCapUy: false }));
+              } else if (type === 'OTHER_FORCE') {
+                setFilters(prev => ({
+                  ...prev,
+                  searchQuery: '',
+                  selectedKhuPho: 'ALL',
+                  selectedDoanThe: 'ALL',
+                  selectedChucDanh: prev.selectedChucDanh === 'OTHER_FORCE' ? 'ALL' : 'OTHER_FORCE',
+                  onlyCapUy: false,
+                }));
               } else if (type === 'CHUYEN_VIEN') {
                 setFilters(prev => ({
                   ...prev,
@@ -842,7 +1082,10 @@ export default function App() {
         {(activeTab === 'RED_SITES' || activeTab === 'NEWS') && (
           <RedSitesView
             redSitesList={redSitesList}
-            onAddRedSite={(newItem) => setRedSitesList((prev) => [newItem, ...prev])}
+            onAddRedSite={(newItem) => {
+              setRedSitesList((prev) => [newItem, ...prev]);
+              saveRedSite(newItem).catch((e) => console.warn('Supabase saveRedSite error:', e));
+            }}
             onResetRedSites={() => setRedSitesList(INITIAL_RED_SITES_DATA)}
           />
         )}
@@ -929,6 +1172,8 @@ export default function App() {
           setFilters((prev) => ({ ...prev, selectedKhuPho: kp }));
           setActiveTab('MAP');
         }}
+        onEditPerson={handleRequestEditPersonnel}
+        onDeletePerson={handleRequestDeletePersonnel}
       />
 
       {/* Google Sheet & Apps Script Modal */}
@@ -950,7 +1195,7 @@ export default function App() {
         currentCount={personnelList.length}
       />
 
-      {/* Add/Edit Personnel Modal */}
+      {/* Add/Edit Personnel & Other Force Modal */}
       <PersonnelFormModal
         isOpen={isFormModalOpen}
         onClose={() => {
@@ -958,18 +1203,51 @@ export default function App() {
           setEditingPersonnel(null);
         }}
         onSave={handleSavePersonnel}
+        onDelete={handleDeletePersonnel}
         editingPersonnel={editingPersonnel}
         availableKhuPhoList={availableKhuPhoList}
+        mode={formModalMode}
+        existingForceNames={existingForceNames}
       />
 
-      {/* Popup Xác thực Quản trị viên cho Thêm Cán Bộ */}
+      {/* Notification Inbox & Push Permission Modal */}
+      <NotificationModal
+        isOpen={isNotificationModalOpen}
+        onClose={() => setIsNotificationModalOpen(false)}
+        notifications={inAppNotifications}
+        unreadCount={unreadNotifCount}
+        onMarkAllAsRead={() => {
+          markAllNotificationsAsRead();
+          refreshInAppNotifications();
+        }}
+        onMarkItemAsRead={(id) => {
+          markNotificationAsRead(id);
+          refreshInAppNotifications();
+        }}
+        isNotificationGranted={isNotificationGranted}
+        onRequestPushPermission={handleEnableNotification}
+        onTestLocalPush={handleTestLocalPush}
+      />
+
+      {/* Popup Xác thực Quản trị viên cho Thêm / Sửa / Xóa Cán Bộ & Lực lượng khác */}
       <AdminAuthGuardModal
         isOpen={isAdminAuthModalOpen}
-        onClose={() => setIsAdminAuthModalOpen(false)}
+        onClose={() => {
+          setIsAdminAuthModalOpen(false);
+          setPendingAdminAction(null);
+        }}
         onSuccess={handleAdminAuthSuccess}
-        actionType="ADD_PERSONNEL"
+        actionType={pendingAdminAction?.type || 'ADD_PERSONNEL'}
         title="Khu vực dành riêng cho Quản trị viên"
       />
+
+      {/* App Toast Notification */}
+      {appToast && (
+        <div className="fixed bottom-20 sm:bottom-8 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-amber-200 px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2 border border-amber-400/40 text-xs sm:text-sm font-semibold animate-fade-in">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{appToast}</span>
+        </div>
+      )}
 
       {/* Mobile Bottom Navigation Bar */}
       <BottomNav

@@ -2,6 +2,8 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Personnel, Headquarters, RedSite, ScheduledNotification } from '../types';
 import { OverviewView } from './OverviewView';
 import { ScheduleManagement } from './ScheduleManagement';
+import { CitizenFeedbackPanel } from './CitizenFeedbackPanel';
+import { HardshipSupportPanel } from './HardshipSupportPanel';
 import {
   fetchScheduledNotifications,
   saveScheduledNotification,
@@ -13,11 +15,17 @@ import {
   OFFICIAL_DOCUMENTS,
   fetchDocuments,
   saveDocument,
+  updateDocument,
   deleteDocument,
+  updateDocumentNewStatus,
+  uploadDocumentToStorage,
+  MAX_STORAGE_FILE_BYTES,
   OFFICIAL_DRIVE_FOLDER_URL,
   getLocalDocuments,
   getGoogleDriveDownloadUrl
 } from '../services';
+import { parseUploadedDocumentLocal } from '../utils/documentParser';
+import { removeVietnameseTones } from '../utils/helpers';
 import {
   BarChart3,
   Calendar,
@@ -58,7 +66,8 @@ import {
   GraduationCap,
   Sliders,
   Settings,
-  Unlock
+  Unlock,
+  HeartHandshake
 } from 'lucide-react';
 
 export interface UtilitiesLockConfig {
@@ -67,31 +76,14 @@ export interface UtilitiesLockConfig {
   yKien: boolean;       // BẬT (true) hoặc TẮT / Khóa tạm đóng (false)
 }
 
-export const STORAGE_KEY_LOCK = 'mt_utilities_lock_config_v2';
+export const STORAGE_KEY_LOCK = 'mt_utilities_lock_config_v3_open';
 
 const getInitialLockConfig = (): UtilitiesLockConfig => {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY_LOCK);
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (
-        typeof parsed === 'object' &&
-        parsed !== null &&
-        typeof parsed.lichCongTac === 'boolean' &&
-        typeof parsed.vanBan === 'boolean' &&
-        typeof parsed.yKien === 'boolean'
-      ) {
-        return parsed;
-      }
-    }
-  } catch (e) {
-    // fallback
-  }
-  // Mặc định khởi tạo lần đầu: Khóa 3 chức năng (Lịch công tác, Văn bản, Tiếp nhận ý kiến); Thống kê & Bình dân học vụ số luôn mở
+  // Mở sẵn mặc định toàn bộ các tiện ích để mọi người dân đều truy cập được ngay
   return {
-    lichCongTac: false,
-    vanBan: false,
-    yKien: false
+    lichCongTac: true,
+    vanBan: true,
+    yKien: true
   };
 };
 
@@ -166,10 +158,10 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
 }) => {
   // --- Active Tab State (Single-view UX) ---
   // null = Hiển thị lưới thẻ danh mục tiện ích ban đầu; lưu trạng thái vào sessionStorage để giữ màn hình khi reload
-  const [activeUtilityTab, setActiveUtilityTab] = useState<'THONG_KE' | 'LICH_CONG_TAC' | 'VAN_BAN' | 'Y_KIEN' | null>(() => {
+  const [activeUtilityTab, setActiveUtilityTab] = useState<'THONG_KE' | 'LICH_CONG_TAC' | 'VAN_BAN' | 'Y_KIEN' | 'HO_TRO_KHO_KHAN' | null>(() => {
     try {
       const saved = sessionStorage.getItem('mt_active_utility_tab');
-      if (saved === 'THONG_KE' || saved === 'LICH_CONG_TAC' || saved === 'VAN_BAN' || saved === 'Y_KIEN') {
+      if (saved === 'THONG_KE' || saved === 'LICH_CONG_TAC' || saved === 'VAN_BAN' || saved === 'Y_KIEN' || saved === 'HO_TRO_KHO_KHAN') {
         return saved;
       }
     } catch { /* ignore */ }
@@ -338,7 +330,13 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   const [docSearchQuery, setDocSearchQuery] = useState('');
   const [expandedDocId, setExpandedDocId] = useState<string | null>(null);
   const [isAddDocModalOpen, setIsAddDocModalOpen] = useState(false);
+  const [editingDocId, setEditingDocId] = useState<string | null>(null);
+  const [isDocAdminMode, setIsDocAdminMode] = useState(false);
   const [isSavingDoc, setIsSavingDoc] = useState(false);
+  const [selectedDocFile, setSelectedDocFile] = useState<File | null>(null);
+  const [isParsingDocFile, setIsParsingDocFile] = useState(false);
+  const [parseDocProgress, setParseDocProgress] = useState<{ status: string; percent: number } | null>(null);
+  const [parseDocMethod, setParseDocMethod] = useState<string | null>(null);
   const [calendarToast, setCalendarToast] = useState<string | null>(null);
 
   // Form thêm văn bản mới dành cho Admin
@@ -347,21 +345,84 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
     code: '',
     issueDate: new Date().toISOString().split('T')[0],
     agency: 'Ban Thường trực UB.MTTQ VN Phường Bình Tiên',
-    category: 'Phong trào',
+    category: 'Kế hoạch',
     customCategory: '',
     isCustomCategory: false,
-    driveUrl: OFFICIAL_DRIVE_FOLDER_URL,
-    summary: ''
+    driveUrl: '',
+    summary: '',
+    isNew: true
   });
 
-  // Tải danh sách văn bản từ Supabase khi mở ứng dụng
+  // Convert DD/MM/YYYY -> YYYY-MM-DD cho <input type="date">
+  const toHtmlDateValue = (rawDate: string): string => {
+    const m = rawDate.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (m) {
+      return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) return rawDate;
+    return new Date().toISOString().split('T')[0];
+  };
+
+  // Xử lý chọn file PDF / Word (.docx) / Ảnh scan -> Tự động đọc Local & điền form
+  const handleSelectDocFile = async (file: File | null) => {
+    if (!file) {
+      setSelectedDocFile(null);
+      setParseDocProgress(null);
+      setParseDocMethod(null);
+      return;
+    }
+
+    setSelectedDocFile(file);
+    setIsParsingDocFile(true);
+    setParseDocMethod(null);
+    setParseDocProgress({ status: 'Đang chuẩn bị đọc văn bản...', percent: 10 });
+
+    try {
+      const parsed = await parseUploadedDocumentLocal(file, (status, percent) => {
+        setParseDocProgress({ status, percent: percent ?? 50 });
+      });
+
+      const methodLabels: Record<string, string> = {
+        DOCX: 'Word (.docx)',
+        PDF_TEXT: 'PDF văn bản',
+        PDF_OCR: 'PDF scan (OCR tiếng Việt)',
+        IMAGE_OCR: 'Ảnh chụp (OCR tiếng Việt)',
+        TEXT: 'Văn bản thuần',
+      };
+      setParseDocMethod(methodLabels[parsed.method] || parsed.method);
+
+      setNewDocForm((prev) => {
+        const matchedCat = formCategoryOptions.includes(parsed.category);
+        return {
+          ...prev,
+          title: parsed.title || prev.title,
+          code: parsed.code || prev.code,
+          issueDate: toHtmlDateValue(parsed.issueDate),
+          agency: parsed.agency || prev.agency,
+          category: matchedCat ? parsed.category : prev.category,
+          customCategory: matchedCat ? '' : parsed.category,
+          isCustomCategory: !matchedCat && Boolean(parsed.category),
+          summary: parsed.summary || prev.summary,
+        };
+      });
+
+      showToast(`Đã tự động điền thông tin từ file "${file.name}"!`);
+    } catch (err: any) {
+      console.warn('[UtilitiesView] Lỗi đọc file tự động:', err);
+      showToast('Không đọc tự động được file này — bạn vẫn có thể nhập tay và lưu file gốc.');
+    } finally {
+      setIsParsingDocFile(false);
+    }
+  };
+
+  // Tải danh sách văn bản từ Supabase khi mở ứng dụng (không chèn văn bản mẫu)
   useEffect(() => {
     let isMounted = true;
     const loadDocs = async () => {
       setIsFetchingDocs(true);
       try {
         const data = await fetchDocuments();
-        if (isMounted && data && data.length > 0) {
+        if (isMounted && Array.isArray(data)) {
           setDocuments(data);
         }
       } catch (err) {
@@ -377,40 +438,66 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   }, []);
 
   // Phân trang danh sách văn bản: mặc định hiển thị 5 văn bản đầu tiên
-  const [visibleDocCount, setVisibleDocCount] = useState(5);
+  const [visibleDocCount, setVisibleDocCount] = useState(10);
+  const [onlyNewDocs, setOnlyNewDocs] = useState(false);
+  const [selectedDocYear, setSelectedDocYear] = useState<string>('ALL');
+  const [docSortOrder, setDocSortOrder] = useState<'NEWEST' | 'OLDEST'>('NEWEST');
 
-  // Danh mục tab chuẩn mực theo yêu cầu:
-  // 'Tất cả (X)', 'Văn bản mới', 'Nghiệp vụ Mặt trận', 'Luật & Nghị quyết', 'Biểu mẫu'
-  const standardTabs = useMemo(() => [
-    'Tất cả',
-    'Văn bản mới',
-    'Nghiệp vụ Mặt trận',
-    'Luật & Nghị quyết',
-    'Biểu mẫu'
-  ], []);
+  // Trích xuất năm ban hành từ chuỗi ngày (DD/MM/YYYY hoặc YYYY-MM-DD)
+  const extractDocYear = (dateStr?: string): string => {
+    if (!dateStr) return '';
+    const match = dateStr.match(/\b(20\d{2}|19\d{2})\b/);
+    return match ? match[1] : '';
+  };
 
-  // Danh mục động kết hợp tab chuẩn và danh mục tùy chỉnh
-  const categories = useMemo(() => {
-    const extraCats = Array.from(
-      new Set(
-        documents
-          .map((d) => d.category)
-          .filter((cat) => {
-            if (!cat) return false;
-            if (['Nghiệp vụ Mặt trận', 'Hướng dẫn nghiệp vụ', 'Phong trào', 'Luật & Nghị quyết', 'Luật pháp', 'Điều lệ', 'Thông tri', 'Biểu mẫu'].includes(cat)) {
-              return false;
-            }
-            return true;
-          })
-      )
-    );
-    return [...standardTabs, ...extraCats];
-  }, [documents, standardTabs]);
+  // Trả về timestamp để sắp xếp mới nhất / cũ nhất
+  const getDocTimestamp = (doc: OfficialDocument): number => {
+    if (doc.issueDate) {
+      if (doc.issueDate.includes('/')) {
+        const parts = doc.issueDate.split(' ')[0].split('/');
+        if (parts.length === 3) {
+          const t = new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0])).getTime();
+          if (!isNaN(t)) return t;
+        }
+      } else {
+        const t = new Date(doc.issueDate).getTime();
+        if (!isNaN(t)) return t;
+      }
+    }
+    return doc.created_at ? new Date(doc.created_at).getTime() : 0;
+  };
 
-  // Reset số lượng hiển thị về 5 mỗi khi đổi danh mục hoặc gõ tìm kiếm
+  // Danh mục thực tế từ các văn bản hiện có (không còn danh mục ví dụ cứng)
+  const dynamicDocCategories = useMemo(() => {
+    const counts = new Map<string, number>();
+    documents.forEach((d) => {
+      const cat = (d.category || 'Khác').trim();
+      counts.set(cat, (counts.get(cat) || 0) + 1);
+    });
+    return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0], 'vi'));
+  }, [documents]);
+
+  // Danh mục gợi ý khi mở form Thêm văn bản mới (kết hợp danh mục đã đăng + các loại phổ biến)
+  const formCategoryOptions = useMemo(() => {
+    const base = ['Kế hoạch', 'Hướng dẫn nghiệp vụ', 'Thông báo', 'Quyết định', 'Công văn', 'Biểu mẫu', 'Báo cáo'];
+    const existing = documents.map((d) => (d.category || '').trim()).filter(Boolean);
+    return Array.from(new Set([...existing, ...base]));
+  }, [documents]);
+
+  // Danh sách năm ban hành thực tế
+  const availableDocYears = useMemo(() => {
+    const years = new Set<string>();
+    documents.forEach((d) => {
+      const y = extractDocYear(d.issueDate);
+      if (y) years.add(y);
+    });
+    return Array.from(years).sort((a, b) => Number(b) - Number(a));
+  }, [documents]);
+
+  // Reset số lượng hiển thị về 10 mỗi khi đổi bộ lọc
   useEffect(() => {
-    setVisibleDocCount(5);
-  }, [selectedCategory, docSearchQuery]);
+    setVisibleDocCount(10);
+  }, [selectedCategory, docSearchQuery, onlyNewDocs, selectedDocYear, docSortOrder]);
 
   // Định dạng hiển thị ngày phát hành DD/MM/YYYY chuẩn mực
   const formatDocDate = (dateStr?: string) => {
@@ -427,76 +514,34 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
     return dateStr;
   };
 
-  // Kiểm tra văn bản mới (trong vòng 24-48 giờ hoặc có cờ isNew: true)
-  const isDocNew = (doc: OfficialDocument) => {
-    if (doc.isNew) return true;
-    if (!doc.issueDate) return false;
-    try {
-      let docDate: Date | null = null;
-      if (doc.issueDate.includes('/')) {
-        const parts = doc.issueDate.split(' ')[0].split('/');
-        if (parts.length === 3) {
-          docDate = new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0]));
-        }
-      } else if (doc.issueDate.includes('-')) {
-        const parts = doc.issueDate.split('T')[0].split('-');
-        if (parts.length === 3) {
-          docDate = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-        }
-      }
-      if (docDate && !isNaN(docDate.getTime())) {
-        const diffHours = (Date.now() - docDate.getTime()) / (1000 * 60 * 60);
-        if (diffHours >= -24 && diffHours <= 48) return true;
-      }
-    } catch { /* ignore */ }
-    return false;
-  };
+  // Nhãn MỚI phụ thuộc trực tiếp vào trạng thái bật/tắt `doc.isNew` của Quản trị viên
+  const isDocNew = (doc: OfficialDocument) => Boolean(doc.isNew);
 
-  // Đếm số lượng văn bản theo từng tab
-  const getTabCount = (tabName: string) => {
-    if (tabName === 'Tất cả') return documents.length;
-    if (tabName === 'Văn bản mới') return documents.filter((d) => isDocNew(d)).length;
-    if (tabName === 'Nghiệp vụ Mặt trận') {
-      return documents.filter((d) => ['Nghiệp vụ Mặt trận', 'Hướng dẫn nghiệp vụ', 'Phong trào'].includes(d.category)).length;
-    }
-    if (tabName === 'Luật & Nghị quyết') {
-      return documents.filter((d) => ['Luật & Nghị quyết', 'Luật pháp', 'Điều lệ', 'Thông tri'].includes(d.category)).length;
-    }
-    if (tabName === 'Biểu mẫu') {
-      return documents.filter((d) => d.category === 'Biểu mẫu').length;
-    }
-    return documents.filter((d) => d.category === tabName).length;
-  };
+  const newDocsCount = useMemo(() => documents.filter((d) => Boolean(d.isNew)).length, [documents]);
 
-  // Lọc văn bản theo danh mục và từ khóa tìm kiếm tinh gọn
+  // Lọc & sắp xếp văn bản theo từ khóa (không dấu), nhãn MỚI, danh mục, năm ban hành
   const filteredDocs = useMemo(() => {
-    const q = docSearchQuery.toLowerCase().trim();
-    return documents.filter((doc) => {
-      let matchCategory = true;
-      if (selectedCategory === 'Tất cả') {
-        matchCategory = true;
-      } else if (selectedCategory === 'Văn bản mới') {
-        matchCategory = isDocNew(doc);
-      } else if (selectedCategory === 'Nghiệp vụ Mặt trận') {
-        matchCategory = ['Nghiệp vụ Mặt trận', 'Hướng dẫn nghiệp vụ', 'Phong trào'].includes(doc.category);
-      } else if (selectedCategory === 'Luật & Nghị quyết') {
-        matchCategory = ['Luật & Nghị quyết', 'Luật pháp', 'Điều lệ', 'Thông tri'].includes(doc.category);
-      } else if (selectedCategory === 'Biểu mẫu') {
-        matchCategory = doc.category === 'Biểu mẫu';
-      } else {
-        matchCategory = doc.category === selectedCategory;
-      }
+    const q = removeVietnameseTones(docSearchQuery.trim()).toLowerCase();
+    return documents
+      .filter((doc) => {
+        if (onlyNewDocs && !doc.isNew) return false;
+        if (selectedCategory !== 'Tất cả' && (doc.category || 'Khác').trim() !== selectedCategory) return false;
+        if (selectedDocYear !== 'ALL' && extractDocYear(doc.issueDate) !== selectedDocYear) return false;
 
-      const matchSearch =
-        !q ||
-        doc.title.toLowerCase().includes(q) ||
-        (doc.code && doc.code.toLowerCase().includes(q)) ||
-        (doc.summary && doc.summary.toLowerCase().includes(q)) ||
-        (doc.agency && doc.agency.toLowerCase().includes(q));
-
-      return matchCategory && matchSearch;
-    });
-  }, [documents, docSearchQuery, selectedCategory]);
+        if (!q) return true;
+        const haystack = removeVietnameseTones(
+          `${doc.title || ''} ${doc.code || ''} ${doc.summary || ''} ${doc.agency || ''} ${doc.category || ''}`
+        ).toLowerCase();
+        return haystack.includes(q);
+      })
+      .sort((a, b) => {
+        if (docSortOrder === 'NEWEST') {
+          if (Boolean(a.isNew) !== Boolean(b.isNew)) return a.isNew ? -1 : 1;
+          return getDocTimestamp(b) - getDocTimestamp(a);
+        }
+        return getDocTimestamp(a) - getDocTimestamp(b);
+      });
+  }, [documents, selectedCategory, docSearchQuery, onlyNewDocs, selectedDocYear, docSortOrder]);
 
   // Phân trang: Mặc định hiển thị 5 văn bản đầu tiên
   const displayedDocs = useMemo(() => {
@@ -547,10 +592,46 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
     }
   };
 
-  // Mở modal thêm văn bản mới (bảo mật mật khẩu yeunuhotranp7)
+  // Bật chế độ Quản trị Văn bản (yêu cầu xác thực mật khẩu ủy quyền)
+  const handleToggleDocAdminMode = () => {
+    if (isDocAdminMode) {
+      setIsDocAdminMode(false);
+      showToast('Đã thoát chế độ Quản trị Văn bản.');
+      return;
+    }
+    const currentAuth = authAccount || sessionStorage.getItem('mt_auth_account');
+    if (currentAuth === 'yeunuhotranp7') {
+      setIsDocAdminMode(true);
+      showToast('Đã bật chế độ Quản trị Văn bản (Thêm / Sửa / Thay thế / Tắt MỚI / Xóa).');
+    } else {
+      setPendingAuthAction('ADD_DOCUMENT');
+      setAuthPasswordInput('');
+      setAuthError('');
+      setIsAuthModalOpen(true);
+    }
+  };
+
+  // Mở modal thêm văn bản mới (chỉ trong chế độ Quản trị)
   const handleOpenAddDoc = () => {
     const currentAuth = authAccount || sessionStorage.getItem('mt_auth_account');
     if (currentAuth === 'yeunuhotranp7') {
+      setIsDocAdminMode(true);
+      setEditingDocId(null);
+      setSelectedDocFile(null);
+      setParseDocProgress(null);
+      setParseDocMethod(null);
+      setNewDocForm({
+        title: '',
+        code: '',
+        issueDate: new Date().toISOString().split('T')[0],
+        agency: 'Ban Thường trực UB.MTTQ VN Phường Bình Tiên',
+        category: 'Kế hoạch',
+        customCategory: '',
+        isCustomCategory: false,
+        driveUrl: '',
+        summary: '',
+        isNew: true
+      });
       setIsAddDocModalOpen(true);
     } else {
       setPendingAuthAction('ADD_DOCUMENT');
@@ -558,6 +639,28 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
       setAuthError('');
       setIsAuthModalOpen(true);
     }
+  };
+
+  // Mở modal Sửa / Thay thế văn bản đã đăng
+  const handleOpenEditDoc = (doc: OfficialDocument) => {
+    setEditingDocId(doc.id);
+    setSelectedDocFile(null);
+    setParseDocProgress(null);
+    setParseDocMethod(null);
+    const inOptions = formCategoryOptions.includes(doc.category);
+    setNewDocForm({
+      title: doc.title || '',
+      code: doc.code || '',
+      issueDate: toHtmlDateValue(doc.issueDate || ''),
+      agency: doc.agency || 'Ban Thường trực UB.MTTQ VN Phường Bình Tiên',
+      category: inOptions ? doc.category : (formCategoryOptions[0] || 'Kế hoạch'),
+      customCategory: inOptions ? '' : (doc.category || ''),
+      isCustomCategory: !inOptions && Boolean(doc.category),
+      driveUrl: doc.driveUrl || '',
+      summary: doc.summary || '',
+      isNew: Boolean(doc.isNew)
+    });
+    setIsAddDocModalOpen(true);
   };
 
   // Lưu văn bản mới lên Supabase
@@ -578,37 +681,104 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
 
     setIsSavingDoc(true);
     try {
-      const res = await saveDocument({
-        title: newDocForm.title,
-        code: newDocForm.code || `VB-${new Date().getFullYear()}`,
-        issueDate: newDocForm.issueDate,
-        agency: newDocForm.agency,
-        category: finalCategory,
-        driveUrl: newDocForm.driveUrl || OFFICIAL_DRIVE_FOLDER_URL,
-        summary: newDocForm.summary
-      });
+      let finalFileUrl = newDocForm.driveUrl.trim();
+      let uploadedFileName: string | undefined;
+      let uploadedFileSize: number | undefined;
 
-      if (res.data) {
-        setDocuments((prev) => [res.data!, ...prev.filter((d) => d.id !== res.data!.id)]);
+      // Nếu người dùng chọn file gốc mới từ máy -> upload lên Supabase Storage `van-ban`
+      if (selectedDocFile) {
+        if (selectedDocFile.size <= MAX_STORAGE_FILE_BYTES) {
+          const uploadRes = await uploadDocumentToStorage(selectedDocFile);
+          if (uploadRes.success && uploadRes.publicUrl) {
+            finalFileUrl = uploadRes.publicUrl;
+            uploadedFileName = selectedDocFile.name;
+            uploadedFileSize = selectedDocFile.size;
+          } else {
+            showToast(uploadRes.message);
+          }
+        } else {
+          showToast('File > 15 MB chưa upload lên Supabase Storage — hãy dán link Google Drive cho file nặng.');
+        }
       }
-      setIsAddDocModalOpen(false);
-      setNewDocForm({
-        title: '',
-        code: '',
-        issueDate: new Date().toISOString().split('T')[0],
-        agency: 'Ban Thường trực UB.MTTQ VN Phường Bình Tiên',
-        category: finalCategory,
-        customCategory: '',
-        isCustomCategory: false,
-        driveUrl: OFFICIAL_DRIVE_FOLDER_URL,
-        summary: ''
-      });
-      showToast(res.message || 'Đã lưu và công bố văn bản thành công!');
+
+      if (editingDocId) {
+        const res = await updateDocument(editingDocId, {
+          title: newDocForm.title,
+          code: newDocForm.code || `VB-${new Date().getFullYear()}`,
+          issueDate: newDocForm.issueDate,
+          agency: newDocForm.agency,
+          category: finalCategory,
+          driveUrl: finalFileUrl || undefined,
+          fileName: uploadedFileName,
+          fileSize: uploadedFileSize,
+          summary: newDocForm.summary,
+          isNew: newDocForm.isNew
+        });
+        if (res.data) {
+          setDocuments((prev) => prev.map((d) => (d.id === editingDocId ? res.data! : d)));
+        }
+        setEditingDocId(null);
+        setIsAddDocModalOpen(false);
+        setSelectedDocFile(null);
+        setParseDocProgress(null);
+        setParseDocMethod(null);
+        showToast(
+          uploadedFileName
+            ? `Đã cập nhật & thay thế file "${uploadedFileName}" thành công!`
+            : (res.message || 'Đã cập nhật văn bản thành công!')
+        );
+      } else {
+        const res = await saveDocument({
+          title: newDocForm.title,
+          code: newDocForm.code || `VB-${new Date().getFullYear()}`,
+          issueDate: newDocForm.issueDate,
+          agency: newDocForm.agency,
+          category: finalCategory,
+          driveUrl: finalFileUrl || OFFICIAL_DRIVE_FOLDER_URL,
+          fileName: uploadedFileName,
+          fileSize: uploadedFileSize,
+          summary: newDocForm.summary,
+          isNew: newDocForm.isNew
+        });
+
+        if (res.data) {
+          setDocuments((prev) => [res.data!, ...prev.filter((d) => d.id !== res.data!.id)]);
+        }
+        setIsAddDocModalOpen(false);
+        setSelectedDocFile(null);
+        setParseDocProgress(null);
+        setParseDocMethod(null);
+        setNewDocForm({
+          title: '',
+          code: '',
+          issueDate: new Date().toISOString().split('T')[0],
+          agency: 'Ban Thường trực UB.MTTQ VN Phường Bình Tiên',
+          category: finalCategory,
+          customCategory: '',
+          isCustomCategory: false,
+          driveUrl: '',
+          summary: '',
+          isNew: true
+        });
+        showToast(
+          uploadedFileName
+            ? `Đã lưu văn bản & tải file "${uploadedFileName}" lên Supabase Storage!`
+            : (res.message || 'Đã lưu và công bố văn bản thành công!')
+        );
+      }
     } catch (err: any) {
       showToast('Lỗi khi lưu văn bản: ' + (err.message || 'Vui lòng thử lại'));
     } finally {
       setIsSavingDoc(false);
     }
+  };
+
+  // Bật / Tắt nhãn nổi MỚI của văn bản (Quản trị viên — đồng bộ Supabase)
+  const handleToggleDocNew = async (doc: OfficialDocument) => {
+    const nextIsNew = !doc.isNew;
+    setDocuments((prev) => prev.map((d) => (d.id === doc.id ? { ...d, isNew: nextIsNew } : d)));
+    const res = await updateDocumentNewStatus(doc.id, nextIsNew);
+    showToast(res.message);
   };
 
   // Xóa văn bản (Quản trị viên)
@@ -622,7 +792,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   };
 
   // Click card handler with CSS lacLuThe animation, lock verification, and activate single view
-  const handleCardClick = (cardKey: 'THONG_KE' | 'LICH_CONG_TAC' | 'VAN_BAN' | 'Y_KIEN') => {
+  const handleCardClick = (cardKey: 'THONG_KE' | 'LICH_CONG_TAC' | 'VAN_BAN' | 'Y_KIEN' | 'HO_TRO_KHO_KHAN') => {
     // 1. Kiểm tra trạng thái Khóa / Tạm đóng bảo trì (riêng THONG_KE luôn mở)
     if (cardKey === 'LICH_CONG_TAC' && !lockConfig.lichCongTac) {
       setShakingCard(cardKey);
@@ -900,8 +1070,8 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
       if (pendingAuthAction === 'ADD_MEETING') {
         setIsAddMeetingModalOpen(true);
       } else if (pendingAuthAction === 'ADD_DOCUMENT') {
-        setIsAddDocModalOpen(true);
-        showToast('Đã xác thực Quản trị viên: Mở biểu mẫu thêm văn bản mới!');
+        setIsDocAdminMode(true);
+        showToast('Xác thực thành công! Đã bật chế độ Quản trị Văn bản.');
       } else if (pendingAuthAction === 'TOGGLE_UTILITIES') {
         setIsToggleModalOpen(true);
         showToast('Đã xác thực Quản trị viên: Mở Bảng điều khiển Bật / Khóa Tiện ích!');
@@ -1223,24 +1393,12 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
       {activeUtilityTab === null && (
         <div className="bg-gradient-to-r from-red-950 via-red-900 to-amber-900 text-white p-4 sm:p-6 rounded-2xl shadow-md border border-amber-500/30 animate-in fade-in duration-200 relative overflow-hidden">
           <div className="relative z-10 space-y-2.5">
-            {/* Hàng trên: Badge Tiêu đề & Nút 🔒 Quản trị với flex flex-wrap items-center justify-between gap-2 */}
+            {/* Hàng trên: Badge Tiêu đề gọn gàng */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/20 text-amber-300 text-[11px] sm:text-xs font-bold uppercase tracking-wider border border-amber-400/40 shrink-0">
                 <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                 <span>TRUNG TÂM TIỆN ÍCH SỐ MẶT TRẬN</span>
               </div>
-
-              {/* Nút bấm Quản trị (🔒 Quản trị) riêng biệt, rõ ràng với shrink-0, text-xs, px-3 py-1.5 whitespace-nowrap */}
-              <button
-                id="btn-admin-toggle-utilities"
-                type="button"
-                onClick={handleOpenToggleAdmin}
-                title="Quản trị Bật / Khóa chức năng Tiện ích"
-                className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/40 hover:bg-black/60 text-amber-300 hover:text-amber-200 border border-amber-400/40 hover:border-amber-300 shadow-sm transition-all cursor-pointer backdrop-blur-xs group active:scale-95 whitespace-nowrap"
-              >
-                <Lock className="w-3.5 h-3.5 text-amber-400 group-hover:scale-110 transition-transform shrink-0" />
-                <span className="text-xs font-bold whitespace-nowrap">🔒 Quản trị</span>
-              </button>
             </div>
 
             {/* Tiêu đề & Giới thiệu: Không dùng whitespace-nowrap để chữ không bị tràn trên màn hình điện thoại */}
@@ -1529,6 +1687,37 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
               )}
             </div>
           </div>
+
+          {/* THẺ 5: ĐỀ XUẤT HỖ TRỢ KHÓ KHĂN ĐỘT XUẤT (DÀNH CHO 18 KHU PHỐ) */}
+          <div
+            id="card-ho-tro-kho-khan"
+            onClick={() => handleCardClick('HO_TRO_KHO_KHAN')}
+            className={`col-span-2 relative p-4 rounded-xl border cursor-pointer transition-all duration-200 select-none bg-gradient-to-r from-rose-50/80 via-white to-amber-50/40 hover:from-rose-50 hover:to-amber-50/70 border-rose-200 shadow-2xs hover:shadow-md hover:border-rose-400 group ${
+              shakingCard === 'HO_TRO_KHO_KHAN' ? 'animate-lac-lu' : ''
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-rose-100 text-rose-700 group-hover:bg-rose-700 group-hover:text-white transition-colors shrink-0">
+                  <HeartHandshake className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm sm:text-base font-black text-rose-950 group-hover:text-rose-800 transition-colors">
+                      Đề xuất hỗ trợ khó khăn đột xuất
+                    </h3>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-600 text-white uppercase tracking-wider">
+                      18 Khu phố
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">
+                    Khu phố báo nhanh các trường hợp bệnh hiểm nghèo, tai nạn, hỏa hoạn, hoàn cảnh khó khăn đột xuất kèm hình ảnh để Mặt trận Phường kịp thời hỗ trợ.
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-rose-600 shrink-0 mt-1 group-hover:translate-x-0.5 transition-transform" />
+            </div>
+          </div>
         </div>
       </div>
       )}
@@ -1586,6 +1775,14 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                   <span>Tiếp nhận ý kiến Nhân dân</span>
                 </>
               )}
+              {activeUtilityTab === 'HO_TRO_KHO_KHAN' && (
+                <>
+                  <span className="w-7 h-7 rounded-lg bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
+                    <HeartHandshake className="w-4 h-4" />
+                  </span>
+                  <span>Đề xuất hỗ trợ khó khăn đột xuất</span>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -1619,112 +1816,212 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
         </div>
       )}
 
-      {/* 3. NỘI DUNG THẺ 3: VĂN BẢN / HƯỚNG DẪN CÔNG TÁC (MOBILE-FIRST) */}
+      {/* 3. NỘI DUNG THẺ 3: THƯ VIỆN VĂN BẢN / HƯỚNG DẪN CÔNG TÁC (BỐ CỤC 2 TẦNG KHOA HỌC) */}
       {activeUtilityTab === 'VAN_BAN' && (
         <div className="space-y-3 animate-in fade-in duration-300">
-          {/* 1. HÀNG CÔNG CỤ TÍCH HỢP 1 DÒNG (TIẾT KIỆM DIỆN TÍCH, CHỐNG TRÀN LỀ) */}
-          <div className="flex items-center gap-2">
-            {/* Ô tìm kiếm bo tròn tinh tế chiếm phần lớn */}
-            <div className="relative flex-1 bg-white rounded-full border border-slate-200/90 shadow-2xs overflow-hidden focus-within:ring-2 focus-within:ring-emerald-600 focus-within:border-transparent transition-all">
-              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                <Search className="w-4 h-4" />
+          {/* 1. BỘ CÔNG CỤ TÌM KIẾM & LỌC 2 TẦNG GỌN GÀNG */}
+          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-3 space-y-2.5">
+            {/* Hàng 1: Ô tìm kiếm + Nút lọc nhanh Văn bản MỚI + Drive + Thêm mới */}
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+              <div className="relative flex-1 min-w-[180px] bg-slate-50 rounded-xl border border-slate-200 focus-within:bg-white focus-within:ring-2 focus-within:ring-emerald-600 focus-within:border-transparent transition-all">
+                <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                  <Search className="w-4 h-4 text-emerald-700" />
+                </div>
+                <input
+                  type="text"
+                  value={docSearchQuery}
+                  onChange={(e) => setDocSearchQuery(e.target.value)}
+                  placeholder="Tìm tiêu đề, số hiệu (12/KH-MTTQ), cơ quan..."
+                  className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:outline-none bg-transparent"
+                />
+                {docSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setDocSearchQuery('')}
+                    className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                    title="Xóa tìm kiếm"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
-              <input
-                type="text"
-                value={docSearchQuery}
-                onChange={(e) => setDocSearchQuery(e.target.value)}
-                placeholder="Tìm tên, số hiệu văn bản..."
-                className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:outline-none bg-transparent"
-              />
-              {docSearchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setDocSearchQuery('')}
-                  className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
-                  title="Xóa tìm kiếm"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
 
-            {/* 2 nút icon tròn nhỏ gọn 36x36px */}
-            <div className="flex items-center gap-1.5 shrink-0">
-              {/* Icon 1: 📂 Mở link kho Drive gốc */}
-              <a
-                href={OFFICIAL_DRIVE_FOLDER_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-9 h-9 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200/80 flex items-center justify-center transition-all shadow-2xs active:scale-95 cursor-pointer shrink-0"
-                title="Mở Thư mục Google Drive gốc"
-              >
-                <FolderOpen className="w-4 h-4 text-emerald-700" />
-              </a>
-
-              {/* Icon 2: ➕ Quản trị thêm văn bản mới (yêu cầu mật khẩu nếu chưa xác thực) */}
+              {/* Nút lọc nhanh 1 chạm Văn bản MỚI */}
               <button
                 type="button"
-                onClick={handleOpenAddDoc}
-                className="w-9 h-9 rounded-full bg-emerald-700 hover:bg-emerald-800 text-white flex items-center justify-center transition-all shadow-2xs active:scale-95 cursor-pointer shrink-0"
-                title="Quản trị viên thêm văn bản mới (Yêu cầu mật khẩu Admin)"
+                onClick={() => setOnlyNewDocs((prev) => !prev)}
+                className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shrink-0 border active:scale-95 ${
+                  onlyNewDocs
+                    ? 'bg-gradient-to-r from-orange-500 via-rose-500 to-pink-500 text-white border-rose-500 shadow-xs'
+                    : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                }`}
+                title="Chỉ hiển thị các văn bản đang gắn nhãn MỚI"
               >
-                <Plus className="w-4 h-4" />
+                <Zap className={`w-3.5 h-3.5 ${onlyNewDocs ? 'fill-current text-amber-100' : 'text-rose-600'}`} />
+                <span>MỚI ({newDocsCount})</span>
               </button>
-            </div>
-          </div>
 
-          {/* 2. THANH LỌC DANH MỤC NGANG PHẲNG (PILLS) */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-xs -mx-0.5 px-0.5">
-            {categories.map((tab) => {
-              const isSelected = selectedCategory === tab;
-              const count = getTabCount(tab);
-              // Tab 'Tất cả (X)' hiển thị số lượng theo định dạng yêu cầu
-              const label = tab === 'Tất cả' ? `Tất cả (${count})` : tab;
-
-              return (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setSelectedCategory(tab)}
-                  className={`px-3 py-1.5 rounded-full font-semibold transition-all whitespace-nowrap cursor-pointer flex items-center gap-1.5 shrink-0 text-xs active:scale-95 ${
-                    isSelected
-                      ? 'bg-emerald-700 text-white shadow-xs font-bold'
-                      : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200/90 hover:text-slate-900'
-                  }`}
+              {/* Nút Quản trị riêng dành cho người được ủy quyền */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <a
+                  href={OFFICIAL_DRIVE_FOLDER_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-9 h-9 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 flex items-center justify-center transition-all shadow-2xs active:scale-95 cursor-pointer shrink-0"
+                  title="Mở Thư mục Google Drive gốc"
                 >
-                  <span>{label}</span>
-                  {tab !== 'Tất cả' && count > 0 && (
-                    <span
-                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
-                        isSelected ? 'bg-emerald-900/60 text-emerald-100' : 'bg-slate-100 text-slate-500'
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  )}
+                  <FolderOpen className="w-4 h-4 text-emerald-700" />
+                </a>
+
+                <button
+                  type="button"
+                  onClick={handleToggleDocAdminMode}
+                  className={`px-3 h-9 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-2xs active:scale-95 cursor-pointer shrink-0 border ${
+                    isDocAdminMode
+                      ? 'bg-slate-800 hover:bg-slate-900 text-amber-300 border-slate-700'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+                  }`}
+                  title={isDocAdminMode ? 'Thoát chế độ Quản trị Văn bản' : 'Quản trị viên đăng nhập để Thêm / Sửa / Xóa văn bản'}
+                >
+                  {isDocAdminMode ? <LogOut className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-emerald-700" />}
+                  <span>{isDocAdminMode ? 'Thoát QT' : 'Quản trị'}</span>
                 </button>
-              );
-            })}
+              </div>
+            </div>
+
+            {/* Thanh công cụ riêng chỉ hiện khi Quản trị viên đã xác thực */}
+            {isDocAdminMode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs">
+                <div className="flex items-center gap-1.5 font-bold text-emerald-900">
+                  <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>Chế độ Quản trị Văn bản: được phép Thêm, Sửa/Thay thế, Tắt MỚI &amp; Xóa</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleOpenAddDoc}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs active:scale-95 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm văn bản mới</span>
+                </button>
+              </div>
+            )}
+
+            {/* Hàng 2: 3 Dropdown lọc khoa học (Danh mục, Năm ban hành, Sắp xếp) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="flex flex-col gap-0.5">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-1">
+                  Danh mục văn bản
+                </label>
+                <select
+                  value={selectedCategory}
+                  onChange={(e) => setSelectedCategory(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600 cursor-pointer"
+                >
+                  <option value="Tất cả">Tất cả danh mục ({documents.length})</option>
+                  {dynamicDocCategories.map(([cat, count]) => (
+                    <option key={cat} value={cat}>
+                      {cat} ({count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-0.5">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-1">
+                  Năm ban hành
+                </label>
+                <select
+                  value={selectedDocYear}
+                  onChange={(e) => setSelectedDocYear(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600 cursor-pointer"
+                >
+                  <option value="ALL">Tất cả các năm</option>
+                  {availableDocYears.map((yr) => (
+                    <option key={yr} value={yr}>
+                      Năm {yr}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex flex-col gap-0.5">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-1">
+                  Sắp xếp
+                </label>
+                <select
+                  value={docSortOrder}
+                  onChange={(e) => setDocSortOrder(e.target.value as 'NEWEST' | 'OLDEST')}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 focus:bg-white text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600 cursor-pointer"
+                >
+                  <option value="NEWEST">Văn bản MỚI &amp; mới nhất trước</option>
+                  <option value="OLDEST">Cũ nhất trước</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Thanh trạng thái số lượng kết quả + nút đặt lại bộ lọc */}
+            {(docSearchQuery || selectedCategory !== 'Tất cả' || onlyNewDocs || selectedDocYear !== 'ALL') && (
+              <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[11px]">
+                <span className="text-slate-600 font-medium">
+                  Tìm thấy <strong className="text-emerald-800">{filteredDocs.length}</strong> / {documents.length} văn bản
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDocSearchQuery('');
+                    setSelectedCategory('Tất cả');
+                    setOnlyNewDocs(false);
+                    setSelectedDocYear('ALL');
+                  }}
+                  className="font-bold text-emerald-700 hover:underline cursor-pointer"
+                >
+                  Đặt lại bộ lọc
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* 3. DANH SÁCH THẺ VĂN BẢN (ACCORDION TINH GỌN) */}
+          {/* 2. DANH SÁCH THẺ VĂN BẢN (ACCORDION TINH GỌN) */}
           {isFetchingDocs && documents.length === 0 ? (
             <div className="bg-white p-8 rounded-2xl text-center border border-slate-200 shadow-2xs space-y-2">
               <RefreshCw className="w-5 h-5 text-emerald-600 animate-spin mx-auto" />
               <p className="text-xs text-slate-600 font-semibold">
-                Đang tải danh sách văn bản và liên kết Google Drive...
+                Đang tải thư viện văn bản từ Supabase...
               </p>
+            </div>
+          ) : documents.length === 0 ? (
+            <div className="bg-white p-8 rounded-2xl text-center border border-dashed border-slate-300 shadow-2xs space-y-3">
+              <FileText className="w-10 h-10 text-slate-300 mx-auto" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-slate-700">Thư viện văn bản hiện đang trống</p>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Quản trị viên bấm nút bên dưới để tải lên file PDF, Word hoặc Ảnh công văn đầu tiên (hệ thống sẽ tự động trích xuất số hiệu, ngày ban hành và lưu vào kho Supabase).
+                </p>
+              </div>
+              {isDocAdminMode && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddDoc}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs active:scale-95 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Thêm văn bản mới</span>
+                </button>
+              )}
             </div>
           ) : filteredDocs.length === 0 ? (
             <div className="bg-white p-8 rounded-2xl text-center border border-slate-200 shadow-2xs space-y-2">
               <p className="text-xs sm:text-sm text-slate-600 font-semibold">
-                Không tìm thấy văn bản phù hợp trong danh mục "{selectedCategory}" với từ khóa "{docSearchQuery}".
+                Không tìm thấy văn bản phù hợp với bộ lọc hiện tại.
               </p>
               <button
                 type="button"
                 onClick={() => {
                   setDocSearchQuery('');
                   setSelectedCategory('Tất cả');
+                  setOnlyNewDocs(false);
+                  setSelectedDocYear('ALL');
                 }}
                 className="text-xs font-bold text-emerald-700 hover:underline cursor-pointer"
               >
@@ -1858,16 +2155,40 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                             </button>
                           </div>
 
-                          {/* Nút xóa dành riêng cho Admin nếu đã xác thực yeunuhotranp7 */}
-                          {(authAccount === 'yeunuhotranp7' || sessionStorage.getItem('mt_auth_account') === 'yeunuhotranp7') && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteDoc(doc.id, doc.title)}
-                              className="p-2 text-red-600 hover:bg-red-50 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer shrink-0"
-                              title="Xóa văn bản này"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                          {/* Nút Sửa/Thay thế, Bật/Tắt nhãn MỚI & Xóa — CHỈ hiện khi đang ở chế độ Quản trị */}
+                          {isDocAdminMode && (
+                            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditDoc(doc)}
+                                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer border bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border-indigo-200"
+                                title="Sửa thông tin hoặc tải file mới thay thế"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Sửa / Thay thế</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleDocNew(doc)}
+                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer border ${
+                                  doc.isNew
+                                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300'
+                                    : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                                }`}
+                                title={doc.isNew ? 'Tắt chữ nổi MỚI của văn bản này' : 'Gắn lại chữ nổi MỚI cho văn bản này'}
+                              >
+                                <Zap className="w-3 h-3" />
+                                <span>{doc.isNew ? 'Tắt MỚI' : 'Gắn MỚI'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteDoc(doc.id, doc.title)}
+                                className="p-2 text-red-600 hover:bg-red-50 rounded-lg text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                                title="Xóa văn bản này"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           )}
                         </div>
                       </div>
@@ -1881,7 +2202,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                 <div className="pt-2 pb-1 flex justify-center">
                   <button
                     type="button"
-                    onClick={() => setVisibleDocCount((prev) => prev + 5)}
+                    onClick={() => setVisibleDocCount((prev) => prev + 10)}
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-emerald-800 hover:text-emerald-900 bg-emerald-50/80 hover:bg-emerald-100 border border-emerald-200/80 rounded-full transition-all active:scale-95 cursor-pointer shadow-2xs"
                   >
                     <span>Xem thêm (còn {remainingDocsCount} văn bản)</span>
@@ -1894,149 +2215,14 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
         </div>
       )}
 
-      {/* 4. NỘI DUNG THẺ 4: ĐÓNG GÓP Ý KIẾN */}
+      {/* 4. NỘI DUNG THẺ 4: TIẾP NHẬN Ý KIẾN CỦA NHÂN DÂN (GOOGLE SHEET + GOOGLE DRIVE) */}
       {activeUtilityTab === 'Y_KIEN' && (
-        <div className="space-y-4 animate-in fade-in duration-300">
-          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-2xs">
-            <div className="border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <MessageSquareQuote className="w-5 h-5 text-amber-600" />
-                <h3 className="text-base font-black text-slate-900 uppercase">
-                  TIẾP NHẬN Ý KIẾN CỦA NHÂN DÂN
-                </h3>
-              </div>
-              <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                Ban Thường trực Ủy ban MTTQ Việt Nam Phường luôn trân trọng lắng nghe, tiếp thu mọi tâm tư, nguyện vọng và ý kiến đóng góp xây dựng địa phương của Nhân dân.
-              </p>
-            </div>
+        <CitizenFeedbackPanel onShowToast={showToast} />
+      )}
 
-            {feedbackSuccess ? (
-              <div className="py-10 text-center space-y-3">
-                <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="w-7 h-7" />
-                </div>
-                <h4 className="text-base font-bold text-slate-900">
-                  Cảm ơn Quý vị / Đồng chí đã gửi ý kiến đóng góp!
-                </h4>
-                <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-                  Ban Thường trực Ủy ban MTTQ Việt Nam Phường luôn trân trọng lắng nghe, tiếp thu và sẽ tiến hành phân loại, chuyển tới bộ phận liên quan giải quyết kịp thời.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setFeedbackSuccess(false)}
-                  className="mt-2 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                >
-                  Gửi thêm ý kiến đóng góp khác
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleFeedbackSubmit} className="space-y-3.5 pt-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Họ và tên người gửi <span className="text-slate-400 font-normal">(Hoặc để trống nếu ẩn danh)</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={feedbackForm.senderName}
-                      onChange={(e) => setFeedbackForm({ ...feedbackForm, senderName: e.target.value })}
-                      placeholder="Họ và tên người gửi (Hoặc để trống nếu gửi ẩn danh)"
-                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Số điện thoại liên hệ <span className="text-slate-400 font-normal">(Để phản hồi kết quả)</span>
-                    </label>
-                    <input
-                      type="tel"
-                      value={feedbackForm.phone}
-                      onChange={(e) => setFeedbackForm({ ...feedbackForm, phone: e.target.value })}
-                      placeholder="Số điện thoại liên hệ (Để phản hồi kết quả trực tiếp)"
-                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Khu phố cư trú / Địa bàn liên quan
-                    </label>
-                    <select
-                      value={feedbackForm.khuPho}
-                      onChange={(e) => setFeedbackForm({ ...feedbackForm, khuPho: e.target.value })}
-                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none bg-white"
-                    >
-                      {Array.from({ length: 18 }, (_, i) => `Khu phố ${i + 1}`).map((kp) => (
-                        <option key={kp} value={kp}>
-                          {kp}
-                        </option>
-                      ))}
-                      <option value="Toàn phường">Toàn địa bàn phường</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Lĩnh vực đóng góp ý kiến
-                    </label>
-                    <select
-                      value={feedbackForm.category}
-                      onChange={(e) => setFeedbackForm({ ...feedbackForm, category: e.target.value })}
-                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none bg-white"
-                    >
-                      <option value="An sinh xã hội">An sinh xã hội & Chăm lo đời sống</option>
-                      <option value="Trật tự đô thị">Đô thị, Môi trường & Rác thải</option>
-                      <option value="Giám sát xây dựng">Giám sát công trình & Quy chế dân chủ</option>
-                      <option value="Công tác Mặt trận">Hiến kế đổi mới hoạt động Mặt trận</option>
-                      <option value="Khác">Lĩnh vực khác</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Tiêu đề ý kiến / Kiến nghị <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={feedbackForm.title}
-                    onChange={(e) => setFeedbackForm({ ...feedbackForm, title: e.target.value })}
-                    placeholder="Tóm tắt ngắn gọn nội dung kiến nghị..."
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Nội dung chi tiết & Đề xuất giải pháp <span className="text-red-500">*</span>
-                  </label>
-                  <textarea
-                    required
-                    rows={4}
-                    value={feedbackForm.content}
-                    onChange={(e) => setFeedbackForm({ ...feedbackForm, content: e.target.value })}
-                    placeholder="Mô tả cụ thể sự việc, địa điểm và những hiến kế, giải pháp khắc phục..."
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none"
-                  />
-                </div>
-
-                <div className="pt-2 flex justify-end">
-                  <button
-                    type="submit"
-                    className="px-6 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 shadow-sm transition-all active:scale-95 cursor-pointer"
-                  >
-                    <Send className="w-4 h-4" />
-                    <span>GỬI Ý KIẾN ĐÓNG GÓP</span>
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        </div>
+      {/* 5. NỘI DUNG THẺ 5: ĐỀ XUẤT HỖ TRỢ KHÓ KHĂN ĐỘT XUẤT (GOOGLE SHEET + GOOGLE DRIVE) */}
+      {activeUtilityTab === 'HO_TRO_KHO_KHAN' && (
+        <HardshipSupportPanel onShowToast={showToast} />
       )}
 
 
@@ -2290,6 +2476,72 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
             </div>
 
             <form onSubmit={handleSaveNewDoc} className="space-y-3.5 text-left">
+              {/* KHUNG UPLOAD FILE TỰ ĐỘNG ĐỌC 100% LOCAL + LƯU SUPABASE STORAGE */}
+              <div className="p-3.5 rounded-2xl border-2 border-dashed border-emerald-300 bg-emerald-50/50 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span className="text-xs font-extrabold text-emerald-950">
+                      Tải file văn bản lên (Tự động điền thông tin — 100% Local)
+                    </span>
+                  </div>
+                  {selectedDocFile && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectDocFile(null)}
+                      className="text-[11px] font-bold text-red-600 hover:underline cursor-pointer"
+                    >
+                      Bỏ chọn file
+                    </button>
+                  )}
+                </div>
+
+                <label className="block cursor-pointer">
+                  <input
+                    type="file"
+                    accept=".pdf,.docx,.png,.jpg,.jpeg,.webp,.txt"
+                    disabled={isParsingDocFile}
+                    onChange={(e) => handleSelectDocFile(e.target.files?.[0] || null)}
+                    className="block w-full text-xs text-slate-700 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-700 file:text-white hover:file:bg-emerald-800 file:cursor-pointer"
+                  />
+                </label>
+
+                <p className="text-[11px] text-emerald-900/80 leading-snug">
+                  Hỗ trợ <strong>PDF (cả bản scan dấu đỏ)</strong>, <strong>Word (.docx)</strong>, <strong>Ảnh chụp</strong>. File ≤ 15 MB sẽ tự động lưu lên <strong>Supabase Storage</strong> để người dùng bấm Xem/Tải về mở ngay.
+                </p>
+
+                {isParsingDocFile && parseDocProgress && (
+                  <div className="space-y-1 pt-1">
+                    <div className="flex items-center justify-between text-[11px] font-bold text-emerald-800">
+                      <span className="flex items-center gap-1.5">
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                        {parseDocProgress.status}
+                      </span>
+                      <span>{parseDocProgress.percent}%</span>
+                    </div>
+                    <div className="w-full h-1.5 bg-emerald-200 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-600 transition-all duration-300"
+                        style={{ width: `${parseDocProgress.percent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {!isParsingDocFile && selectedDocFile && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-emerald-200 rounded-xl px-2.5 py-1.5 text-[11px]">
+                    <span className="font-bold text-slate-800 truncate max-w-[260px]">
+                      📄 {selectedDocFile.name} ({(selectedDocFile.size / 1024 / 1024).toFixed(2)} MB)
+                    </span>
+                    {parseDocMethod && (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">
+                        Đã đọc: {parseDocMethod}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Tiêu đề văn bản */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -2385,7 +2637,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                     }}
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-600 outline-none bg-white"
                   >
-                    {categories.filter(c => c !== 'Tất cả').map((cat) => (
+                    {formCategoryOptions.map((cat) => (
                       <option key={cat} value={cat}>
                         {cat}
                       </option>
@@ -2395,23 +2647,23 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                 )}
               </div>
 
-              {/* Đường dẫn file Drive */}
+              {/* Đường dẫn file Drive (Tùy chọn cho file nặng > 15 MB) */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Đường dẫn Google Drive (File hoặc Thư mục)
+                  Đường dẫn Google Drive (Tùy chọn — dùng cho file nặng &gt; 15 MB)
                 </label>
                 <div className="relative">
                   <input
                     type="url"
                     value={newDocForm.driveUrl}
                     onChange={(e) => setNewDocForm({ ...newDocForm, driveUrl: e.target.value })}
-                    placeholder="https://drive.google.com/..."
+                    placeholder="Để trống nếu đã chọn file ở trên (tự lưu Supabase Storage), hoặc dán link Google Drive..."
                     className="w-full pl-8 pr-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-600 outline-none font-mono"
                   />
                   <FolderOpen className="w-4 h-4 text-slate-400 absolute left-2.5 top-2.5" />
                 </div>
                 <p className="text-[11px] text-slate-400 mt-1">
-                  Mặc định liên kết đến Thư mục Drive gốc của đơn vị. Bạn có thể dán link trực tiếp đến file PDF/Docx cụ thể.
+                  Nếu bạn chọn file ở khung phía trên và để trống ô này, file sẽ tự upload lên Supabase Storage. Nếu dán link Google Drive, hệ thống sẽ ưu tiên mở link Google Drive.
                 </p>
               </div>
 
@@ -2428,6 +2680,37 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                   placeholder="Tóm tắt ngắn gọn mục đích, đối tượng và nội dung cốt lõi của văn bản..."
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-600 outline-none leading-relaxed"
                 />
+              </div>
+
+              {/* Công tắc Gắn nhãn nổi MỚI khi phát hành */}
+              <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-rose-50/70 border border-rose-200">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-gradient-to-r from-orange-400 via-rose-500 to-pink-500 text-white shadow-2xs">
+                      <Zap className="w-2.5 h-2.5 fill-current" />
+                      MỚI
+                    </span>
+                    <span className="text-xs font-bold text-slate-900">Gắn chữ nổi MỚI khi phát hành</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    Bật để làm nổi bật văn bản mới ban hành (có thể tắt đi bất cứ lúc nào sau khi đăng).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={newDocForm.isNew}
+                  onClick={() => setNewDocForm((prev) => ({ ...prev, isNew: !prev.isNew }))}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
+                    newDocForm.isNew ? 'bg-rose-500' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
+                      newDocForm.isNew ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
               </div>
 
               {/* Nút thao tác */}
@@ -2450,7 +2733,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                       <span>Đang lưu...</span>
                     </>
                   ) : (
-                    <span>LƯU VĂN BẢN</span>
+                    <span>{editingDocId ? 'LƯU THAY ĐỔI' : 'LƯU VĂN BẢN'}</span>
                   )}
                 </button>
               </div>

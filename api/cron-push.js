@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import webpush from 'web-push';
 import { createClient } from '@supabase/supabase-js';
 
@@ -94,6 +95,8 @@ export default async function handler(req, res) {
 
     // 3. Gửi thông báo Push đến từng thiết bị nếu có cấu hình VAPID
     let sentCount = 0;
+    let failedCount = 0;
+    let cleanedExpiredCount = 0;
     if (vapidPrivateKey && subscribers.length > 0) {
       for (const notif of notificationsToSend) {
         const locationText = notif.dia_diem ? ` (Địa điểm: ${notif.dia_diem})` : '';
@@ -126,7 +129,18 @@ export default async function handler(req, res) {
               sentCount++;
             }
           } catch (err) {
-            // Bỏ qua lỗi token hết hạn hoặc thiết bị hủy đăng ký
+            failedCount++;
+            // Tự động dọn các subscription hết hạn (404/410 Gone) khỏi Supabase
+            const statusCode = err?.statusCode || err?.status;
+            const endpointToRemove = sub?.endpoint || sub?.subscription?.endpoint;
+            if ((statusCode === 404 || statusCode === 410) && supabase && endpointToRemove) {
+              try {
+                await supabase.from('push_subscribers').delete().eq('endpoint', endpointToRemove);
+                cleanedExpiredCount++;
+              } catch {
+                // ignore
+              }
+            }
             console.error('Lỗi gửi tới subscription:', err?.message);
           }
         });
@@ -149,10 +163,15 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
-      message: 'Đã gửi Push Notification thành công!',
+      vapidConfigured: Boolean(vapidPrivateKey),
+      message: vapidPrivateKey
+        ? 'Đã gửi Push Notification thành công!'
+        : 'Chưa cấu hình VAPID_PRIVATE_KEY trên máy chủ nên chỉ phát thông báo trong ứng dụng.',
       notificationsCount: notificationsToSend.length,
       subscribersCount: subscribers.length,
       sentCount,
+      failedCount,
+      cleanedExpiredCount,
     });
   } catch (error) {
     console.error('Lỗi cron-push:', error);
