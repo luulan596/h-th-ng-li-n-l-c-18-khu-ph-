@@ -18,7 +18,9 @@ import {
   Lock,
   ChevronRight,
   Download,
-  LogOut
+  LogOut,
+  BarChart3,
+  Eye
 } from 'lucide-react';
 import {
   ScheduledNotification,
@@ -32,6 +34,19 @@ import {
   broadcastToAllDevices,
   startNotificationBackgroundScheduler
 } from '../services/notificationService';
+import {
+  trackUsageEvent,
+  fetchScheduleStatsMap,
+  ScheduleStatSummary
+} from '../services/analyticsService';
+import { UsageAnalyticsModal } from './UsageAnalyticsModal';
+import {
+  AdminAuthGuardModal,
+  checkIsAdmin,
+  clearAdminSession,
+  getAdminEmail,
+  subscribeAdminAuthChange,
+} from './AdminAuthGuardModal';
 
 interface ScheduleManagementProps {
   onShowToast?: (msg: string) => void;
@@ -42,17 +57,11 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
   onShowToast,
   onRefreshInAppNotifications
 }) => {
-  // Authentication State for Admin Workspace
+  // Authentication State for Admin Workspace (đồng bộ trực tiếp với Supabase Auth)
   const [isAdminWorkspace, setIsAdminWorkspace] = useState<boolean>(false);
-  const [authAccount, setAuthAccount] = useState<string | null>(() => {
-    if (typeof sessionStorage !== 'undefined') {
-      return sessionStorage.getItem('mt_auth_account');
-    }
-    return null;
-  });
+  const [isAdminSession, setIsAdminSession] = useState<boolean>(() => checkIsAdmin());
+  const [adminEmail, setAdminEmail] = useState<string | null>(() => getAdminEmail());
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
-  const [authPasswordInput, setAuthPasswordInput] = useState<string>('');
-  const [authError, setAuthError] = useState<string>('');
 
   // Notification Scheduling State
   const [scheduledNotifs, setScheduledNotifs] = useState<ScheduledNotification[]>([]);
@@ -73,6 +82,8 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
   // Loading indicator for instant push button
   const [isSendingImmediate, setIsSendingImmediate] = useState<boolean>(false);
   const [isSavingSchedule, setIsSavingSchedule] = useState<boolean>(false);
+  const [scheduleStatsMap, setScheduleStatsMap] = useState<Record<string, ScheduleStatSummary>>({});
+  const [isAnalyticsOpen, setIsAnalyticsOpen] = useState<boolean>(false);
 
   const hourScrollRef = useRef<HTMLDivElement>(null);
   const minuteScrollRef = useRef<HTMLDivElement>(null);
@@ -84,6 +95,19 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
       console.log(msg);
     }
   };
+
+  useEffect(() => {
+    const syncAuth = () => {
+      const active = checkIsAdmin();
+      setIsAdminSession(active);
+      setAdminEmail(getAdminEmail());
+      if (!active) {
+        setIsAdminWorkspace(false);
+      }
+    };
+    syncAuth();
+    return subscribeAdminAuthChange(syncAuth);
+  }, []);
 
   // Load scheduled notifications on mount, subscribe to realtime updates, and start background scheduler
   useEffect(() => {
@@ -110,8 +134,12 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
   const loadNotifications = async () => {
     setIsLoadingNotifs(true);
     try {
-      const list = await fetchScheduledNotifications();
+      const [list, statsMap] = await Promise.all([
+        fetchScheduledNotifications(),
+        fetchScheduleStatsMap(),
+      ]);
       setScheduledNotifs(list);
+      setScheduleStatsMap(statsMap);
     } catch (err) {
       console.warn('Lỗi tải danh sách lịch:', err);
     } finally {
@@ -154,30 +182,11 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
 
   // Open Admin Workspace
   const handleOpenAdminWorkspace = () => {
-    const current = authAccount || (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('mt_auth_account') : null);
-    if (current === 'yeunuhotranp7') {
+    if (checkIsAdmin()) {
       setIsAdminWorkspace(true);
       toast('Đã kích hoạt Không gian Quản trị Lịch công tác!');
     } else {
-      setAuthPasswordInput('');
-      setAuthError('');
       setIsAuthModalOpen(true);
-    }
-  };
-
-  // Verify Admin Password
-  const handleVerifyPassword = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (authPasswordInput.trim() === 'yeunuhotranp7') {
-      setAuthAccount('yeunuhotranp7');
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem('mt_auth_account', 'yeunuhotranp7');
-      }
-      setIsAuthModalOpen(false);
-      setIsAdminWorkspace(true);
-      toast('Xác thực thành công! Đã mở Bảng điều khiển Quản trị.');
-    } else {
-      setAuthError('Mật khẩu không chính xác. Vui lòng kiểm tra lại!');
     }
   };
 
@@ -260,12 +269,11 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
     }
   };
 
-  // Đăng xuất quyền Quản trị viên Admin (yeunuhotranp7)
-  const handleAdminLogout = () => {
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.removeItem('mt_auth_account');
-    }
-    setAuthAccount(null);
+  // Đăng xuất quyền Quản trị viên Admin (Supabase Auth)
+  const handleAdminLogout = async () => {
+    await clearAdminSession();
+    setIsAdminSession(false);
+    setAdminEmail(null);
     setIsAdminWorkspace(false);
     handleResetForm();
     toast('Đã đăng xuất tài khoản quản trị! Trở lại màn hình công khai người dân.');
@@ -510,9 +518,9 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
   return (
     <div className="space-y-4">
       {/* ========================================================================= */}
-      {/* GIAO DIỆN 1: QUẢN TRỊ VIÊN (KHI BẬT ADMIN WORKSPACE VỚI yeunuhotranp7)     */}
+      {/* GIAO DIỆN 1: QUẢN TRỊ VIÊN (XÁC THỰC QUA SUPABASE AUTH)                   */}
       {/* ========================================================================= */}
-      {isAdminWorkspace && authAccount === 'yeunuhotranp7' ? (
+      {isAdminWorkspace && isAdminSession ? (
         <div className="space-y-5 animate-in fade-in duration-200">
           {/* Header Action Bar for Admin */}
           <div className="flex items-center justify-between flex-wrap gap-2">
@@ -530,7 +538,7 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
             <div className="flex items-center gap-2">
               <span className="px-3 py-1 bg-amber-50 text-amber-900 border border-amber-200 rounded-full text-xs font-bold flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
-                <span>Không gian Quản trị (yeunuhotranp7)</span>
+                <span>Không gian Quản trị{adminEmail ? ` (${adminEmail})` : ''}</span>
               </span>
 
               <button
@@ -758,7 +766,16 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
                 <span>DANH SÁCH THÔNG BÁO & LỊCH CÔNG TÁC ĐÃ LÊN LỊCH</span>
                 <span className="text-xs font-bold text-slate-500">({scheduledNotifs.length})</span>
               </h5>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setIsAnalyticsOpen(true)}
+                  className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer shadow-2xs"
+                  title="Xem thống kê thiết bị nhận thông báo và lượt đọc từng lịch họp"
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  <span>Thống kê thiết bị &amp; lượt đọc</span>
+                </button>
                 <button
                   type="button"
                   id="btn-clear-all-schedules"
@@ -859,6 +876,12 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
                             <span>{item.dia_diem}</span>
                           </div>
                         )}
+                        <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 font-bold border border-indigo-100">
+                          <Eye className="w-3 h-3 text-indigo-600" />
+                          <span>
+                            {scheduleStatsMap[safeId]?.uniqueDevices || 0} thiết bị đã đọc ({scheduleStatsMap[safeId]?.reads || 0} lượt)
+                          </span>
+                        </div>
                       </div>
 
                       {item.noi_dung && (
@@ -878,15 +901,15 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
         /* GIAO DIỆN 2: DÀNH CHO CÁN BỘ & NHÂN DÂN XEM CÔNG KHAI                    */
         /* ========================================================================= */
         <div className="space-y-4 animate-in fade-in duration-200">
-          {/* Nút bấm Quản trị & Phân quyền Admin (yeunuhotranp7) */}
+          {/* Nút bấm Quản trị & Phân quyền Admin (Supabase Auth) */}
           <div className="flex items-center justify-between flex-wrap gap-2">
             <span className="text-xs font-semibold text-slate-500">
               Lịch giao ban Thường trực, tiếp xúc cử tri & sinh hoạt Ban CTMT 18 Khu phố.
             </span>
 
             <div className="flex items-center gap-2 flex-wrap">
-              {/* PHÂN QUYỀN ADMIN (yeunuhotranp7): Chỉ hiển thị các chức năng Quản trị và Xóa tất cả lịch khi đã đăng nhập Admin */}
-              {authAccount === 'yeunuhotranp7' ? (
+              {/* PHÂN QUYỀN ADMIN: Chỉ hiển thị các chức năng Quản trị và Xóa tất cả lịch khi đã đăng nhập Supabase Auth */}
+              {isAdminSession ? (
                 <>
                   <button
                     type="button"
@@ -954,7 +977,8 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
                 return (
                   <div
                     key={String(item.id)}
-                    className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs hover:border-blue-300 transition-all flex flex-col justify-between space-y-3 relative group"
+                    onClick={() => trackUsageEvent('schedule_read', String(item.id), item.tieu_de || 'Lịch công tác')}
+                    className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs hover:border-blue-300 transition-all flex flex-col justify-between space-y-3 relative group cursor-pointer"
                   >
                     <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
@@ -1009,7 +1033,11 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
                       <button
                         id={`btn-remind-meeting-${item.id}`}
                         type="button"
-                        onClick={() => handleRemindScheduledMeeting(item)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          trackUsageEvent('schedule_read', String(item.id), item.tieu_de || 'Lịch công tác');
+                          handleRemindScheduledMeeting(item);
+                        }}
                         className="w-full sm:w-auto px-4 py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-xs hover:shadow-sm transition-all active:scale-95 cursor-pointer"
                         title="Tự động thêm vào Apple Calendar (iOS/Mac) hoặc Google Calendar (Android/Windows)"
                       >
@@ -1017,9 +1045,8 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
                         <span>🔔 NHẮC TÔI / LƯU VÀO LỊCH</span>
                       </button>
 
-                      {/* PHÂN QUYỀN ADMIN (yeunuhotranp7): Màn hình công khai bên ngoài của người dân tuyệt đối KHÔNG có nút Sửa/Xóa.
-                          Chỉ khi đăng nhập thành công tài khoản quản trị Admin (yeunuhotranp7) thì mới hiển thị ✏️ Sửa, 🗑️ Xóa */}
-                      {authAccount === 'yeunuhotranp7' && (
+                      {/* PHÂN QUYỀN ADMIN: Chỉ hiển thị nút Sửa/Xóa khi đã đăng nhập Supabase Auth */}
+                      {isAdminSession && (
                         <div className="flex items-center gap-1.5 ml-auto">
                           <button
                             type="button"
@@ -1053,68 +1080,24 @@ export const ScheduleManagement: React.FC<ScheduleManagementProps> = ({
         </div>
       )}
 
-      {/* MODAL XÁC THỰC MẬT KHẨU QUẢN TRỊ (yeunuhotranp7) */}
-      {isAuthModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="bg-white w-full max-w-sm rounded-2xl shadow-2xl border border-slate-200 p-5 space-y-4 animate-in zoom-in-95 duration-200">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
-                <Lock className="w-5 h-5" />
-              </div>
-              <div>
-                <h4 className="text-sm font-black text-slate-900 uppercase">
-                  XÁC THỰC QUẢN TRỊ VIÊN
-                </h4>
-                <p className="text-[11px] text-slate-500">
-                  Nhập mật khẩu quản trị để mở giao diện lên lịch & phát tin.
-                </p>
-              </div>
-            </div>
-
-            <form onSubmit={handleVerifyPassword} className="space-y-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Mật khẩu Quản trị
-                </label>
-                <input
-                  type="password"
-                  autoFocus
-                  required
-                  value={authPasswordInput}
-                  onChange={(e) => {
-                    setAuthPasswordInput(e.target.value);
-                    setAuthError('');
-                  }}
-                  placeholder="Nhập mật khẩu..."
-                  className="w-full px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono"
-                />
-                {authError && (
-                  <p className="text-[11px] font-bold text-red-600 mt-1 flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" />
-                    <span>{authError}</span>
-                  </p>
-                )}
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsAuthModalOpen(false)}
-                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-2xs transition-all active:scale-95 cursor-pointer"
-                >
-                  Xác nhận
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* MODAL XÁC THỰC QUẢN TRỊ VIÊN (SUPABASE AUTH) */}
+      <AdminAuthGuardModal
+        isOpen={isAuthModalOpen}
+        onClose={() => setIsAuthModalOpen(false)}
+        onSuccess={() => {
+          setIsAdminSession(true);
+          setAdminEmail(getAdminEmail());
+          setIsAdminWorkspace(true);
+          toast('Xác thực thành công! Đã mở Bảng điều khiển Quản trị.');
+        }}
+        title="Xác thực Quản trị Lịch công tác"
+      />
+      {/* Modal Thống kê thiết bị & lượt đọc Lịch họp */}
+      <UsageAnalyticsModal
+        isOpen={isAnalyticsOpen}
+        onClose={() => setIsAnalyticsOpen(false)}
+        initialTab="SCHEDULES"
+      />
     </div>
   );
 };

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import { Headquarters, RedSite, ReligiousBeliefSite } from '../types';
-import { Navigation, MapPin, Phone, User, Landmark, ChevronDown, ExternalLink, Info } from 'lucide-react';
+import { Navigation, MapPin, Phone, User, Landmark, ChevronDown, ExternalLink, Info, Eye } from 'lucide-react';
 import { formatPhoneNumber, getGoogleMapsDirLink } from '../utils/helpers';
 import { ALL_RELIGIOUS_BELIEF_SITES } from '../data/religiousBeliefSitesData';
 import { fetchAllReligiousBeliefSites } from '../services/religiousSiteService';
@@ -890,7 +890,7 @@ export const AdminMap: React.FC<AdminMapProps> = ({
               </div>
             )}
 
-            <div className="pt-0.5">
+            <div className="pt-0.5 space-y-1.5">
               <button
                 onClick={() => {
                   const url = selectedHq.qrUrl
@@ -906,6 +906,24 @@ export const AdminMap: React.FC<AdminMapProps> = ({
                 <span>{selectedHq.qrUrl ? 'CHỈ ĐƯỜNG (LINK GỐC)' : 'CHỈ ĐƯỜNG ĐẾN VỊ TRÍ'}</span>
                 <ExternalLink className="w-3 h-3" />
               </button>
+
+              {selectedHq.nhomLon &&
+                Number.isFinite(selectedHq.toaDo?.lat) &&
+                Number.isFinite(selectedHq.toaDo?.lng) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const streetViewUrl = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${selectedHq.toaDo!.lat},${selectedHq.toaDo!.lng}`;
+                      window.open(streetViewUrl, '_blank', 'noopener,noreferrer');
+                    }}
+                    className="w-full min-h-[34px] py-1.5 px-3 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-sm active:scale-98 transition-all cursor-pointer"
+                    title="Mở Google Street View 360° tại vị trí cơ sở"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>XEM PHỐ 360° (STREET VIEW)</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                )}
             </div>
           </div>
         )}
@@ -963,17 +981,34 @@ export const AdminMap: React.FC<AdminMapProps> = ({
                     ) : (
                       <span className="text-[10px] text-slate-400 italic">Chưa có SĐT</span>
                     )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        window.open(getGoogleMapsDirLink(site.diaChi || site.tenTruSo), '_blank', 'noopener,noreferrer');
-                      }}
-                      className="px-2 py-1 bg-amber-100 hover:bg-amber-200 text-amber-950 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Navigation className="w-2.5 h-2.5" />
-                      <span>Chỉ đường</span>
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {Number.isFinite(site.toaDo?.lat) && Number.isFinite(site.toaDo?.lng) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const streetViewUrl = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${site.toaDo!.lat},${site.toaDo!.lng}`;
+                            window.open(streetViewUrl, '_blank', 'noopener,noreferrer');
+                          }}
+                          className="px-2 py-1 bg-sky-100 hover:bg-sky-200 text-sky-900 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                          title="Mở Google Street View 360°"
+                        >
+                          <Eye className="w-2.5 h-2.5" />
+                          <span>360°</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          window.open(getGoogleMapsDirLink(site.diaChi || site.tenTruSo), '_blank', 'noopener,noreferrer');
+                        }}
+                        className="px-2 py-1 bg-amber-100 hover:bg-amber-200 text-amber-950 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Navigation className="w-2.5 h-2.5" />
+                        <span>Chỉ đường</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               );

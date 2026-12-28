@@ -89,13 +89,17 @@ export async function uploadDocumentToStorage(
 }
 
 /**
- * Trích xuất URL tải xuống trực tiếp từ Google Drive (nếu là link file) hoặc trả về link Drive
+ * Trích xuất URL tải xuống trực tiếp từ Google Drive hoặc Supabase Storage
  */
 export function getGoogleDriveDownloadUrl(url?: string): string {
   if (!url) return OFFICIAL_DRIVE_FOLDER_URL;
   const match = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
   if (match && match[1]) {
     return `https://drive.google.com/uc?export=download&id=${match[1]}`;
+  }
+  if (url.includes('/storage/v1/object/public/')) {
+    if (url.includes('download=')) return url;
+    return `${url}${url.includes('?') ? '&' : '?'}download=`;
   }
   return url;
 }

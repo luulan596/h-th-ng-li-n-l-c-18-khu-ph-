@@ -1,20 +1,17 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Header } from './components/Header';
-import { FilterBar } from './components/FilterBar';
-import { StatsOverview } from './components/StatsOverview';
-import { PersonnelCard } from './components/PersonnelCard';
-import { PersonnelTable } from './components/PersonnelTable';
-import { AdminMap } from './components/AdminMap';
+import { DirectorySection, filterAndSortPersonnel, exportPersonnelToCsv } from './features/directory';
+import { MapSection } from './features/map';
 import { QuickCallModal } from './components/QuickCallModal';
 import { AppsScriptModal } from './components/AppsScriptModal';
 import { PersonnelFormModal } from './components/PersonnelFormModal';
 import { BottomNav } from './components/BottomNav';
-import { RedSitesView } from './components/RedSitesView';
+import { RedAddressesSection } from './features/red-addresses';
 import { ExcelImportModal } from './components/ExcelImportModal';
-import { DemocraticMailboxView } from './components/DemocraticMailboxView';
+import { FeedbackSection } from './features/feedback';
 import { OverviewView } from './components/OverviewView';
-import { UtilitiesView } from './components/UtilitiesView';
+import { UtilitiesSection } from './features/utilities';
 import { NotificationModal } from './components/NotificationModal';
 import { AdminAuthGuardModal, checkIsAdmin } from './components/AdminAuthGuardModal';
 import {
@@ -27,6 +24,8 @@ import {
   registerPushSubscriber,
   startNotificationBackgroundScheduler,
   getInAppNotifications,
+  syncInAppNotificationsFromSupabase,
+  subscribeToScheduledNotificationsRealtime,
   getUnreadNotificationCount,
   markNotificationAsRead,
   markAllNotificationsAsRead,
@@ -34,7 +33,9 @@ import {
   playNotificationSound,
   InAppNotificationItem,
   VAPID_PUBLIC_KEY,
-  urlBase64ToUint8Array
+  urlBase64ToUint8Array,
+  trackAppOpenOncePerSession,
+  trackUsageEvent
 } from './services';
 
 import { Personnel, FilterState, SyncStatus, Headquarters, RedSite, TabType } from './types';
@@ -264,7 +265,24 @@ export default function App() {
     setUnreadNotifCount(getUnreadNotificationCount());
   };
 
+  const syncNotificationsFromCloud = async () => {
+    const synced = await syncInAppNotificationsFromSupabase();
+    setInAppNotifications(synced);
+    setUnreadNotifCount(synced.filter(item => !item.read).length);
+  };
+
   useEffect(() => {
+    // Ghi nhận lượt truy cập & nhận diện thiết bị (Điện thoại / Máy tính, App PWA / Trình duyệt)
+    trackAppOpenOncePerSession();
+
+    // Đồng bộ danh sách thông báo thật từ Supabase ngay khi mở ứng dụng
+    syncNotificationsFromCloud();
+
+    // Lắng nghe Realtime bảng scheduled_notifications để máy tính & điện thoại tự cập nhật tức thì
+    const unsubscribeRealtime = subscribeToScheduledNotificationsRealtime(() => {
+      syncNotificationsFromCloud();
+    });
+
     const handleNotifChange = () => refreshInAppNotifications();
     window.addEventListener('mttq_new_notification', handleNotifChange);
     window.addEventListener('mttq_notification_read_changed', handleNotifChange);
@@ -292,7 +310,7 @@ export default function App() {
           type: 'URGENT',
         });
         playNotificationSound();
-        refreshInAppNotifications();
+        syncNotificationsFromCloud();
       }
     };
 
@@ -301,6 +319,7 @@ export default function App() {
     }
 
     return () => {
+      unsubscribeRealtime();
       window.removeEventListener('mttq_new_notification', handleNotifChange);
       window.removeEventListener('mttq_notification_read_changed', handleNotifChange);
       if (bc) {
@@ -559,202 +578,11 @@ export default function App() {
     fetchFromGoogleSheet(url);
   };
 
-  // Fast Client-Side Memoized Filtering Logic
-  const filteredPersonnelList = useMemo(() => {
-    return personnelList.filter((p) => {
-      // 0. BỘ LỌC CHUYÊN VIÊN: Khi bấm nút CHUYÊN VIÊN (selectedChucDanh === 'Chuyên viên' hoặc selectedDoanThe === 'CHUYEN_VIEN')
-      const isFilterChuyenVien = filters.selectedChucDanh === 'Chuyên viên' || filters.selectedDoanThe === 'CHUYEN_VIEN';
-      if (isFilterChuyenVien) {
-        const cdRaw = String((p as any).chuc_danh_mat_tran || p.chucDanhMatTran || '');
-        const cdkRaw = String((p as any).chuc_danh_khac || p.chucDanhKhac || '');
-        const isCV = cdRaw.toLowerCase().includes('chuyên viên') ||
-                     cdRaw.toLowerCase().includes('chuyen vien') ||
-                     cdkRaw.toLowerCase().includes('chuyên viên') ||
-                     cdkRaw.toLowerCase().includes('chuyen vien') ||
-                     isChuyenVien(p) ||
-                     String(p.id || '').startsWith('cv-');
-
-        if (!isCV) return false;
-
-        // Bỏ qua điều kiện lọc Khu phố/Ngành đoàn thể (không ép khu_pho !== null)
-        // Nếu có tìm kiếm thì lọc tiếp theo ô tìm kiếm
-        if (filters.searchQuery.trim()) {
-          const rawQ = filters.searchQuery.trim();
-          const query = removeVietnameseTones(rawQ).toLowerCase();
-          const nameClean = removeVietnameseTones(p.hoTen).toLowerCase();
-          const phoneClean = String(p.soDienThoai || '').replace(/\D/g, '');
-          const queryDigits = query.replace(/\D/g, '');
-          const matchName = nameClean.includes(query);
-          const matchPhone = queryDigits.length >= 3 && phoneClean.includes(queryDigits);
-          if (!matchName && !matchPhone) return false;
-        }
-
-        return true;
-      }
-
-      // 0b. BỘ LỌC THƯỜNG TRỰC: Khi bấm nút ⭐ THƯỜNG TRỰC (selectedDoanThe === 'BAN_THUONG_TRUC' hoặc selectedChucDanh === 'Thường trực')
-      const isFilterBTT = filters.selectedDoanThe === 'BAN_THUONG_TRUC' || filters.selectedChucDanh === 'Thường trực';
-      if (isFilterBTT) {
-        if (!isBanThuongTruc(p)) return false;
-
-        // Bỏ qua điều kiện lọc Khu phố (không ép khu_pho !== null để hiện đủ 5 đồng chí Thường trực)
-        if (filters.searchQuery.trim()) {
-          const rawQ = filters.searchQuery.trim();
-          const query = removeVietnameseTones(rawQ).toLowerCase();
-          const nameClean = removeVietnameseTones(p.hoTen).toLowerCase();
-          const phoneClean = String(p.soDienThoai || '').replace(/\D/g, '');
-          const queryDigits = query.replace(/\D/g, '');
-          const matchName = nameClean.includes(query);
-          const matchPhone = queryDigits.length >= 3 && phoneClean.includes(queryDigits);
-          if (!matchName && !matchPhone) return false;
-        }
-
-        return true;
-      }
-
-      // 0c. BỘ LỌC LỰC LƯỢNG KHÁC: Khi bấm nút LỰC LƯỢNG KHÁC hoặc chọn 1 lực lượng cụ thể trong dropdown
-      const isFilterOtherForce =
-        filters.selectedChucDanh === 'OTHER_FORCE' ||
-        filters.selectedDoanThe === 'OTHER_FORCE' ||
-        String(filters.selectedDoanThe || '').startsWith('FORCE:');
-      if (isFilterOtherForce) {
-        if (!isOtherForce(p)) return false;
-
-        if (String(filters.selectedDoanThe || '').startsWith('FORCE:')) {
-          const targetForce = String(filters.selectedDoanThe).slice('FORCE:'.length).trim().toLowerCase();
-          if (getOtherForceName(p).toLowerCase() !== targetForce) return false;
-        }
-
-        if (filters.selectedKhuPho !== 'ALL') {
-          if (String(p.khuPho || '') !== filters.selectedKhuPho) return false;
-        }
-
-        if (filters.searchQuery.trim()) {
-          const rawQ = filters.searchQuery.trim();
-          const query = removeVietnameseTones(rawQ).toLowerCase();
-          const nameClean = removeVietnameseTones(p.hoTen).toLowerCase();
-          const forceClean = removeVietnameseTones(getOtherForceName(p)).toLowerCase();
-          const phoneClean = String(p.soDienThoai || '').replace(/\D/g, '');
-          const queryDigits = query.replace(/\D/g, '');
-          const matchName = nameClean.includes(query) || forceClean.includes(query);
-          const matchPhone = queryDigits.length >= 3 && phoneClean.includes(queryDigits);
-          if (!matchName && !matchPhone) return false;
-        }
-
-        return true;
-      }
-
-      // 1. Nếu ô tìm kiếm có chữ -> CHỈ tìm theo Họ Tên, Số Điện Thoại hoặc Viết tắt Khu Phố
-      if (filters.searchQuery.trim()) {
-        const rawQ = filters.searchQuery.trim();
-        const query = removeVietnameseTones(rawQ).toLowerCase();
-        
-        // a. TÌM THEO HỌ TÊN (Hỗ trợ cả tìm theo 1 từ lẫn tìm đầy đủ nhiều từ họ tên)
-        const nameClean = removeVietnameseTones(p.hoTen).toLowerCase();
-        const queryWords = query.split(/\s+/).filter(Boolean);
-        let matchName = false;
-        if (queryWords.length > 1) {
-          matchName = nameClean.includes(query);
-        } else {
-          const nameWords = nameClean.split(/\s+/).filter(Boolean);
-          matchName = nameWords.some(word => {
-            if (word === query) return true;
-            if (word.startsWith(query)) {
-              if (query === 'huy' && word === 'huynh') return false;
-              return true;
-            }
-            return false;
-          });
-        }
-
-        // b. TÌM THEO SỐ ĐIỆN THOẠI
-        const phoneClean = String(p.soDienThoai || '').replace(/\D/g, '');
-        const queryDigits = query.replace(/\D/g, '');
-        const matchPhone = queryDigits.length >= 3 && phoneClean.includes(queryDigits);
-
-        // c. TÌM THEO VIẾT TẮT KHU PHỐ
-        const kpMatch = query.match(/^kp\s*0?(\d+)$/);
-        let matchKhuPho = false;
-        if (kpMatch) {
-          const kpNum = kpMatch[1];
-          const pKP = String(p.khuPho || '').replace(/\D/g, '');
-          matchKhuPho = pKP === kpNum;
-        }
-
-        if (!matchName && !matchPhone && !matchKhuPho) {
-          return false;
-        }
-      }
-
-      // 2. Khu Phố / Đơn vị
-      if (filters.selectedKhuPho !== 'ALL') {
-        if (String(p.khuPho || '') !== filters.selectedKhuPho || isBanThuongTruc(p)) return false;
-      }
-
-      // 3. Chức danh Mặt trận
-      if (filters.selectedChucDanh !== 'ALL') {
-        if (filters.selectedChucDanh === 'Chủ tịch' && !isBanThuongTruc(p)) return false;
-        if (filters.selectedChucDanh === 'Thường trực' && !isBanThuongTruc(p)) return false;
-        if (filters.selectedChucDanh === 'Trưởng ban' && !isKeyLeader(p)) return false;
-        if (filters.selectedChucDanh === 'Phó Trưởng ban' && !isDeputyLeader(p)) return false;
-        if (filters.selectedChucDanh === 'Thành viên' && !isThanhVien(p)) return false;
-      }
-
-      // 4. Giới tính
-      if (filters.selectedGender && filters.selectedGender !== 'ALL') {
-        const g = String(p.gender || (p.namSinhNam ? 'Nam' : p.namSinhNu ? 'Nữ' : ''));
-        if (g !== filters.selectedGender) return false;
-      }
-
-      // 5. Cấp ủy Chi bộ
-      if (filters.onlyCapUy && !isPartyOfficial(p)) {
-        return false;
-      }
-
-      // 6. Ngành / Đoàn thể
-      if (filters.selectedDoanThe !== 'ALL') {
-        if (filters.selectedDoanThe === 'BAN_THUONG_TRUC') {
-          if (!isBanThuongTruc(p)) return false;
-        } else {
-          const other = removeVietnameseTones(p.chucDanhKhac || '').toLowerCase();
-          
-          const orgKeywords: Record<string, string[]> = {
-            'PHU_NU': ['phu nu'],
-            'CUU_CHIEN_BINH': ['cuu chien binh'],
-            'DOAN_THANH_NIEN': ['doan thanh nien', 'chi doan'],
-            'NGUOI_CAO_TUOI': ['nguoi cao tuoi'],
-            'CHU_THAP_DO': ['chu thap do'],
-            'KHUYEN_HOC': ['khuyen hoc']
-          };
-
-          const keywords = orgKeywords[filters.selectedDoanThe];
-          if (keywords) {
-            if (!keywords.some(kw => other.includes(kw))) return false;
-          } else {
-            const target = removeVietnameseTones(String(filters.selectedDoanThe || '').toLowerCase());
-            if (!other.includes(target)) return false;
-          }
-        }
-      }
-
-      return true;
-    }).sort((a, b) => {
-      const getRolePriority = (person: Personnel) => {
-        if (isBanThuongTruc(person)) return 0;
-        if (isChuyenVien(person)) return 1;
-        if (isKeyLeader(person)) return 2;
-        if (isDeputyLeader(person)) return 3;
-        if (isOtherForce(person)) return 5;
-        return 4;
-      };
-      const roleDiff = getRolePriority(a) - getRolePriority(b);
-      if (roleDiff !== 0) return roleDiff;
-
-      const sttA = Number(a.stt) || 0;
-      const sttB = Number(b.stt) || 0;
-      return sttA - sttB;
-    });
-  }, [personnelList, filters]);
+  // Fast Client-Side Memoized Filtering Logic (tách sang module src/features/directory/directoryFilters.ts)
+  const filteredPersonnelList = useMemo(
+    () => filterAndSortPersonnel(personnelList, filters),
+    [personnelList, filters]
+  );
 
   // Handle Add/Edit Personnel
   const handleSavePersonnel = async (person: Personnel) => {
@@ -836,31 +664,8 @@ export default function App() {
     }
   };
 
-  // Export CSV Helper
-  const handleExportCSV = () => {
-    const headers = ['STT', 'Họ và tên', 'Năm sinh Nam', 'Năm sinh Nữ', 'Chức danh Mặt trận', 'Chức danh kiêm nhiệm', 'Địa chỉ', 'Số điện thoại', 'Khu phố'];
-    const rows = filteredPersonnelList.map((p) => [
-      p.stt,
-      `"${p.hoTen}"`,
-      p.namSinhNam || '',
-      p.namSinhNu || '',
-      `"${p.chucDanhMatTran}"`,
-      `"${p.chucDanhKhac || ''}"`,
-      `"${p.diaChi}"`,
-      `"'${p.soDienThoai}"`,
-      `"${p.khuPho}"`,
-    ]);
-
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', `Danh_sach_Mat_tran_18_Khu_pho.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
+  // Export CSV Helper (tách sang module src/features/directory/directoryFilters.ts)
+  const handleExportCSV = () => exportPersonnelToCsv(filteredPersonnelList);
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-800 pb-20 font-sans">
@@ -893,194 +698,29 @@ export default function App() {
       {/* Main Responsive Body Container */}
       <main className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-5">
         
-        {/* Quick Action Toolbar */}
+        {/* Tab 1: Personnel Directory View (Module Danh bạ độc lập) */}
         {activeTab === 'LIST' && (
-          <div className="flex flex-wrap items-center justify-end gap-2 mb-3.5">
-            {/* Add Other Force Button */}
-            <button
-              onClick={handleAddOtherForceClick}
-              className="px-3.5 py-1.5 bg-sky-700 hover:bg-sky-800 text-white rounded-lg text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer"
-            >
-              <ShieldPlus className="w-3.5 h-3.5" />
-              <span>THÊM LỰC LƯỢNG KHÁC</span>
-            </button>
-
-            {/* Add Personnel Button */}
-            <button
-              onClick={handleAddPersonnelClick}
-              className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 shadow-2xs transition-all active:scale-95 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>THÊM CÁN BỘ</span>
-            </button>
-          </div>
-        )}
-
-        {/* Top Summary Statistics Cards (Only in List view) */}
-        {activeTab === 'LIST' && (
-          <StatsOverview
+          <DirectorySection
             personnelList={personnelList}
-            currentFilterType={
-              filters.selectedChucDanh === 'Chuyên viên' || filters.selectedDoanThe === 'CHUYEN_VIEN'
-                ? 'CHUYEN_VIEN'
-                : filters.selectedDoanThe === 'BAN_THUONG_TRUC'
-                ? 'BTT'
-                : filters.selectedChucDanh === 'Trưởng ban'
-                ? 'TRUONG_BAN'
-                : filters.selectedChucDanh === 'Phó Trưởng ban'
-                ? 'PHO_BAN'
-                : filters.selectedChucDanh === 'OTHER_FORCE' || filters.selectedDoanThe === 'OTHER_FORCE' || String(filters.selectedDoanThe || '').startsWith('FORCE:')
-                ? 'OTHER_FORCE'
-                : filters.onlyCapUy
-                ? 'CAP_UY'
-                : 'ALL'
-            }
-            onSelectQuickFilter={(type) => {
-              if (type === 'ALL') {
-                setFilters(prev => ({ ...prev, searchQuery: '', selectedKhuPho: 'ALL', selectedChucDanh: 'ALL', selectedDoanThe: 'ALL', onlyCapUy: false }));
-              } else if (type === 'OTHER_FORCE') {
-                setFilters(prev => ({
-                  ...prev,
-                  searchQuery: '',
-                  selectedKhuPho: 'ALL',
-                  selectedDoanThe: 'ALL',
-                  selectedChucDanh: prev.selectedChucDanh === 'OTHER_FORCE' ? 'ALL' : 'OTHER_FORCE',
-                  onlyCapUy: false,
-                }));
-              } else if (type === 'CHUYEN_VIEN') {
-                setFilters(prev => ({
-                  ...prev,
-                  searchQuery: '',
-                  selectedKhuPho: 'ALL',
-                  selectedDoanThe: 'ALL',
-                  selectedChucDanh: prev.selectedChucDanh === 'Chuyên viên' ? 'ALL' : 'Chuyên viên',
-                  onlyCapUy: false,
-                }));
-              } else if (type === 'BTT') {
-                setFilters(prev => ({
-                  ...prev,
-                  searchQuery: '',
-                  selectedKhuPho: 'ALL',
-                  selectedDoanThe: prev.selectedDoanThe === 'BAN_THUONG_TRUC' ? 'ALL' : 'BAN_THUONG_TRUC',
-                  selectedChucDanh: 'ALL',
-                  onlyCapUy: false,
-                }));
-              } else if (type === 'TRUONG_BAN') {
-                setFilters(prev => ({
-                  ...prev,
-                  searchQuery: '',
-                  selectedKhuPho: 'ALL',
-                  selectedDoanThe: 'ALL',
-                  selectedChucDanh: prev.selectedChucDanh === 'Trưởng ban' ? 'ALL' : 'Trưởng ban',
-                  onlyCapUy: false,
-                }));
-              } else if (type === 'PHO_BAN') {
-                setFilters(prev => ({
-                  ...prev,
-                  searchQuery: '',
-                  selectedKhuPho: 'ALL',
-                  selectedDoanThe: 'ALL',
-                  selectedChucDanh: prev.selectedChucDanh === 'Phó Trưởng ban' ? 'ALL' : 'Phó Trưởng ban',
-                  onlyCapUy: false,
-                }));
-              } else if (type === 'CAP_UY') {
-                setFilters(prev => ({
-                  ...prev,
-                  searchQuery: '',
-                  selectedKhuPho: 'ALL',
-                  selectedDoanThe: 'ALL',
-                  selectedChucDanh: 'ALL',
-                  onlyCapUy: !prev.onlyCapUy,
-                }));
-              }
-            }}
+            filteredPersonnelList={filteredPersonnelList}
+            filters={filters}
+            setFilters={setFilters}
+            availableKhuPhoList={availableKhuPhoList}
+            viewMode={viewMode}
+            onAddOtherForceClick={handleAddOtherForceClick}
+            onAddPersonnelClick={handleAddPersonnelClick}
+            onSelectPerson={(p) => setSelectedPersonForCall(p)}
           />
         )}
 
-        {/* Tab 1: Personnel Directory View */}
-        {activeTab === 'LIST' && (
-          <div className="space-y-4">
-            
-            {/* Filter Bar */}
-            <FilterBar
-              filters={filters}
-              onFilterChange={(newF) => {
-                setFilters((prev) => {
-                  const updated = { ...prev, ...newF };
-                  
-                  // LOGIC TÁCH BIỆT: Nếu gõ tìm kiếm (có nội dung) -> reset tất cả các bộ lọc dropdown
-                  if (newF.searchQuery !== undefined && newF.searchQuery.trim() !== '') {
-                    updated.selectedKhuPho = 'ALL';
-                    updated.selectedDoanThe = 'ALL';
-                    updated.selectedChucDanh = 'ALL';
-                    updated.onlyCapUy = false;
-                    updated.selectedGender = 'ALL';
-                  }
-                  
-                  // LOGIC TÁCH BIỆT: Nếu chọn bất kỳ dropdown nào -> xóa trắng ô tìm kiếm
-                  if (newF.selectedKhuPho !== undefined || 
-                      newF.selectedDoanThe !== undefined || 
-                      newF.selectedChucDanh !== undefined || 
-                      newF.selectedGender !== undefined ||
-                      newF.onlyCapUy !== undefined) {
-                    updated.searchQuery = '';
-                  }
-                  
-                  return updated;
-                });
-              }}
-              onResetFilters={() => {
-                setFilters({
-                  searchQuery: '',
-                  selectedKhuPho: 'ALL',
-                  selectedDoanThe: 'ALL',
-                  selectedChucDanh: 'ALL',
-                  selectedGender: 'ALL',
-                  onlyCapUy: false,
-                  sortBy: 'stt',
-                });
-              }}
-              totalFiltered={filteredPersonnelList.length}
-              totalCount={personnelList.length}
-              availableKhuPhoList={availableKhuPhoList}
-              personnelList={personnelList}
-            />
-
-            {/* Content: Cards Grid or Table */}
-            {viewMode === 'GRID' ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
-                {filteredPersonnelList.length === 0 ? (
-                  <div className="col-span-full bg-white p-12 rounded-xl text-center border border-slate-200">
-                    <p className="text-slate-500 font-medium">Không tìm thấy nhân sự phù hợp với từ khóa hoặc bộ lọc.</p>
-                  </div>
-                ) : (
-                  filteredPersonnelList.map((person) => (
-                    <PersonnelCard
-                      key={person.id}
-                      personnel={person}
-                      onSelectPerson={(p) => setSelectedPersonForCall(p)}
-                    />
-                  ))
-                )}
-              </div>
-            ) : (
-              <PersonnelTable
-                personnelList={filteredPersonnelList}
-                onSelectPerson={(p) => setSelectedPersonForCall(p)}
-              />
-            )}
-
-          </div>
-        )}
-
-        {/* Tab 2: Democratic Mailbox View (Hộp thư dân chủ cơ sở) */}
+        {/* Tab 2: Democratic Mailbox View (Module Hộp thư góp ý độc lập) */}
         {activeTab === 'FEEDBACK' && (
-          <DemocraticMailboxView onBackToList={() => setActiveTab('LIST')} />
+          <FeedbackSection onBackToList={() => setActiveTab('LIST')} />
         )}
 
-        {/* Tab 3: Red Sites View (Địa chỉ đỏ) */}
+        {/* Tab 3: Red Sites View (Module Địa chỉ đỏ độc lập) */}
         {(activeTab === 'RED_SITES' || activeTab === 'NEWS') && (
-          <RedSitesView
+          <RedAddressesSection
             redSitesList={redSitesList}
             onAddRedSite={(newItem) => {
               setRedSitesList((prev) => [newItem, ...prev]);
@@ -1090,9 +730,9 @@ export default function App() {
           />
         )}
 
-        {/* Tab 3: Map & Headquarters View */}
+        {/* Tab 4: Map & Headquarters View (Module Bản đồ độc lập) */}
         {activeTab === 'MAP' && (
-          <AdminMap
+          <MapSection
             headquartersList={headquartersList}
             redSitesList={redSitesList}
             selectedKhuPhoFilter={filters.selectedKhuPho}
@@ -1101,9 +741,9 @@ export default function App() {
           />
         )}
 
-        {/* Tab 5: Tiện ích (Thống kê, Lịch công tác, Văn bản, Đóng góp ý kiến) */}
+        {/* Tab 5: Tiện ích (Module Tiện ích độc lập) */}
         {activeTab === 'STATS' && (
-          <UtilitiesView
+          <UtilitiesSection
             personnelList={personnelList}
             headquartersList={headquartersList}
             redSitesList={redSitesList}
@@ -1221,6 +861,8 @@ export default function App() {
           refreshInAppNotifications();
         }}
         onMarkItemAsRead={(id) => {
+          const targetNotif = inAppNotifications.find((n) => String(n.id) === String(id));
+          trackUsageEvent('schedule_read', id, targetNotif?.tieu_de || 'Thông báo Mặt trận');
           markNotificationAsRead(id);
           refreshInAppNotifications();
         }}

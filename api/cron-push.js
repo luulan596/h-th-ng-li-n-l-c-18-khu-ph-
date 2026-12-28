@@ -3,10 +3,15 @@ import webpush from 'web-push';
 import { createClient } from '@supabase/supabase-js';
 
 const supabaseUrl = process.env.VITE_SUPABASE_URL || '';
-const supabaseAnonKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUP_ANON_KEY || '';
+// Ưu tiên SUPABASE_SERVICE_ROLE_KEY (chỉ lưu bí mật trên máy chủ Vercel) để Cron cập nhật được bảng khi bật RLS
+const supabaseKey =
+  process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  process.env.VITE_SUP_ANON_KEY ||
+  '';
 
-const supabase = (supabaseUrl && supabaseAnonKey)
-  ? createClient(supabaseUrl, supabaseAnonKey)
+const supabase = (supabaseUrl && supabaseKey)
+  ? createClient(supabaseUrl, supabaseKey)
   : null;
 
 const vapidPublicKey = process.env.VAPID_PUBLIC_KEY || 'BILyGewTFhuMq8oK1CPqXHtjwCOSN4-MN_xkYQJ1qqWCPceYysjNESA5yw3DO-WhtffmWGfuXlkFqLYMt62oslY';
