@@ -4,6 +4,8 @@ import { OverviewView } from './OverviewView';
 import { ScheduleManagement } from './ScheduleManagement';
 import { CitizenFeedbackPanel } from './CitizenFeedbackPanel';
 import { HardshipSupportPanel } from './HardshipSupportPanel';
+import { UsageAnalyticsModal } from './UsageAnalyticsModal';
+import { AdminAuthGuardModal, checkIsAdmin } from './AdminAuthGuardModal';
 import {
   fetchScheduledNotifications,
   saveScheduledNotification,
@@ -22,7 +24,10 @@ import {
   MAX_STORAGE_FILE_BYTES,
   OFFICIAL_DRIVE_FOLDER_URL,
   getLocalDocuments,
-  getGoogleDriveDownloadUrl
+  getGoogleDriveDownloadUrl,
+  trackUsageEvent,
+  fetchDocumentStatsMap,
+  DocumentStatSummary
 } from '../services';
 import { parseUploadedDocumentLocal } from '../utils/documentParser';
 import { removeVietnameseTones } from '../utils/helpers';
@@ -332,7 +337,41 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
   const [isAddDocModalOpen, setIsAddDocModalOpen] = useState(false);
   const [editingDocId, setEditingDocId] = useState<string | null>(null);
   const [isDocAdminMode, setIsDocAdminMode] = useState(false);
+  const [docStatsMap, setDocStatsMap] = useState<Record<string, DocumentStatSummary>>({});
+  const [isUsageAnalyticsOpen, setIsUsageAnalyticsOpen] = useState(false);
+  const [analyticsInitialTab, setAnalyticsInitialTab] = useState<'OVERVIEW' | 'DOCUMENTS' | 'SCHEDULES'>('OVERVIEW');
+  const [isAnalyticsAuthOpen, setIsAnalyticsAuthOpen] = useState(false);
   const [isSavingDoc, setIsSavingDoc] = useState(false);
+
+  const handleOpenUsageAnalytics = (tab: 'OVERVIEW' | 'DOCUMENTS' | 'SCHEDULES' = 'OVERVIEW') => {
+    setAnalyticsInitialTab(tab);
+    if (checkIsAdmin()) {
+      setIsUsageAnalyticsOpen(true);
+    } else {
+      setIsAnalyticsAuthOpen(true);
+    }
+  };
+
+  const handleTrackDocAction = (doc: OfficialDocument, eventType: 'doc_view' | 'doc_download') => {
+    trackUsageEvent(eventType, doc.id, doc.title);
+    setDocStatsMap((prev) => {
+      const cur = prev[doc.id] || { views: 0, downloads: 0, uniqueViewDevices: 0, uniqueDownloadDevices: 0 };
+      return {
+        ...prev,
+        [doc.id]: {
+          ...cur,
+          views: eventType === 'doc_view' ? cur.views + 1 : cur.views,
+          downloads: eventType === 'doc_download' ? cur.downloads + 1 : cur.downloads,
+        },
+      };
+    });
+  };
+
+  useEffect(() => {
+    if (activeUtilityTab === 'VAN_BAN') {
+      fetchDocumentStatsMap().then(setDocStatsMap).catch(() => {});
+    }
+  }, [activeUtilityTab]);
   const [selectedDocFile, setSelectedDocFile] = useState<File | null>(null);
   const [isParsingDocFile, setIsParsingDocFile] = useState(false);
   const [parseDocProgress, setParseDocProgress] = useState<{ status: string; percent: number } | null>(null);
@@ -1792,9 +1831,36 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
       {/* 3. NỘI DUNG CHI TIẾT (CHỈ HIỂN THỊ DUY NHẤT TIỆN ÍCH ĐANG ĐƯỢC CHỌN) */}
       {/* ========================================================================= */}
 
-      {/* THẺ 1: THỐNG KÊ (GIỮ NGUYÊN 100% NỘI DUNG CŨ CỦA OVERVIEW VIEW) */}
+      {/* THẺ 1: THỐNG KÊ (GIỮ NGUYÊN 100% NỘI DUNG CŨ CỦA OVERVIEW VIEW + THỐNG KÊ TRUY CẬP QUẢN TRỊ) */}
       {activeUtilityTab === 'THONG_KE' && (
-        <div className="mt-2 pt-2 border-t border-slate-200 animate-in fade-in duration-300">
+        <div className="mt-2 pt-2 border-t border-slate-200 space-y-4 animate-in fade-in duration-300">
+          {/* Thanh mở Bảng Thống kê truy cập WebApp, thiết bị cài App & lượt xem-tải (Quản trị) */}
+          <div
+            id="card-thong-ke-su-dung"
+            onClick={() => handleOpenUsageAnalytics('OVERVIEW')}
+            className="p-3.5 sm:p-4 rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50/80 via-white to-slate-50 hover:border-indigo-400 hover:shadow-sm cursor-pointer transition-all flex items-center justify-between gap-3 group"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 group-hover:bg-indigo-700 group-hover:text-white flex items-center justify-center shrink-0 transition-colors">
+                <BarChart3 className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs sm:text-sm font-black text-indigo-950">
+                    Thống kê truy cập WebApp, thiết bị &amp; lượt xem-tải
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                    <Lock className="w-2.5 h-2.5" /> Quản trị
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Xem số máy cài App (Android / iPhone / Máy tính), lượt xem-tải Văn bản và lượt đọc Lịch họp.
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-indigo-600 shrink-0 group-hover:translate-x-0.5 transition-transform" />
+          </div>
+
           <OverviewView
             personnelList={personnelList}
             headquartersList={headquartersList}
@@ -1896,14 +1962,24 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                   <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
                   <span>Chế độ Quản trị Văn bản: được phép Thêm, Sửa/Thay thế, Tắt MỚI &amp; Xóa</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleOpenAddDoc}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs active:scale-95 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Thêm văn bản mới</span>
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenUsageAnalytics('DOCUMENTS')}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs active:scale-95 cursor-pointer"
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    <span>Thống kê Xem / Tải</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenAddDoc}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs active:scale-95 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Thêm văn bản mới</span>
+                  </button>
+                </div>
               </div>
             )}
 
@@ -2115,6 +2191,18 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                           </div>
                         )}
 
+                        {/* Lượt xem & lượt tải của văn bản */}
+                        <div className="flex items-center gap-3 text-[11px] font-semibold text-slate-500">
+                          <span className="inline-flex items-center gap-1 text-emerald-700">
+                            <Eye className="w-3.5 h-3.5" />
+                            {docStatsMap[doc.id]?.views || 0} lượt xem
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-blue-700">
+                            <Download className="w-3.5 h-3.5" />
+                            {docStatsMap[doc.id]?.downloads || 0} lượt tải
+                          </span>
+                        </div>
+
                         {/* 3 NÚT HÀNH ĐỘNG Ở ĐÁY THẺ: 'Xem', 'Tải về', 'Chia sẻ' (TRỎ TRỰC TIẾP ĐẾN GOOGLE DRIVE) */}
                         <div className="pt-1 flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 flex-1 flex-wrap sm:flex-nowrap">
@@ -2123,6 +2211,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                               href={doc.driveUrl || OFFICIAL_DRIVE_FOLDER_URL}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={() => handleTrackDocAction(doc, 'doc_view')}
                               className="flex-1 sm:flex-initial py-2 px-3 bg-emerald-700 hover:bg-emerald-800 active:scale-95 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap"
                               title="Mở xem trực tuyến trên Google Drive"
                             >
@@ -2136,6 +2225,7 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
                               href={getGoogleDriveDownloadUrl(doc.driveUrl) || doc.driveUrl || OFFICIAL_DRIVE_FOLDER_URL}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={() => handleTrackDocAction(doc, 'doc_download')}
                               className="flex-1 sm:flex-initial py-2 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 active:scale-95 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap"
                               title="Tải văn bản trực tiếp từ máy chủ Google Drive"
                             >
@@ -2994,6 +3084,23 @@ export const UtilitiesView: React.FC<UtilitiesViewProps> = ({
           </div>
         </div>
       )}
+      {/* Modal Xác thực Quản trị cho Thống kê sử dụng & Thiết bị */}
+      <AdminAuthGuardModal
+        isOpen={isAnalyticsAuthOpen}
+        onClose={() => setIsAnalyticsAuthOpen(false)}
+        onSuccess={() => {
+          setIsAnalyticsAuthOpen(false);
+          setIsUsageAnalyticsOpen(true);
+        }}
+        actionTitle="Thống kê truy cập WebApp & Thiết bị"
+      />
+
+      {/* Modal Thống kê sử dụng WebApp, Văn bản & Lịch họp */}
+      <UsageAnalyticsModal
+        isOpen={isUsageAnalyticsOpen}
+        onClose={() => setIsUsageAnalyticsOpen(false)}
+        initialTab={analyticsInitialTab}
+      />
     </div>
   );
 };

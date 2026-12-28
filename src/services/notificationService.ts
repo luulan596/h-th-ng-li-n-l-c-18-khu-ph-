@@ -11,6 +11,7 @@
 import { PushSubscriber, ScheduledNotification } from '../types';
 export type { PushSubscriber, ScheduledNotification };
 import { getSupabase } from './supabaseClient';
+import { detectDeviceInfo } from './analyticsService';
 
 /**
  * Hằng số VAPID Public Key chính thức
@@ -95,8 +96,19 @@ export async function registerPushSubscriber(): Promise<{
       return { success: false, message: 'Không lấy được PushSubscription từ trình duyệt' };
     }
 
-    // Chuyển đổi sang JSON chuẩn: const subJSON = sub.toJSON();
-    const subJSON = sub.toJSON();
+    // Chuyển đổi sang JSON chuẩn và đính kèm thông tin nhận diện thiết bị bên trong jsonb (không đổi schema bảng)
+    const rawSubJSON = sub.toJSON();
+    const deviceInfo = detectDeviceInfo();
+    const subJSON = {
+      ...rawSubJSON,
+      device_info: {
+        deviceId: deviceInfo.deviceId,
+        deviceType: deviceInfo.deviceType,
+        installMode: deviceInfo.installMode,
+        browser: deviceInfo.browser,
+        updatedAt: new Date().toISOString(),
+      },
+    };
 
     // Thực hiện lưu (Upsert) vào Supabase:
     const supabase = getSupabase();
@@ -865,26 +877,72 @@ export function getReadNotificationIds(): string[] {
 
 /**
  * Lấy danh sách thông báo In-App đã được gán trạng thái read/unread
+ * (Không tự nạp tin mẫu cũ 07/09/2026 để tránh sai lệch với Supabase)
  */
 export function getInAppNotifications(): InAppNotificationItem[] {
-  if (typeof window === 'undefined') return INITIAL_INAPP_NOTIFICATIONS;
+  if (typeof window === 'undefined') return [];
   try {
     const saved = localStorage.getItem(LOCAL_INAPP_NOTIFS_KEY);
-    let list: InAppNotificationItem[] = saved ? JSON.parse(saved) : [];
-    
-    // Nếu chưa có, nạp danh sách ban đầu
-    if (list.length === 0) {
-      list = [...INITIAL_INAPP_NOTIFICATIONS];
-      localStorage.setItem(LOCAL_INAPP_NOTIFS_KEY, JSON.stringify(list));
-    }
-
+    const list: InAppNotificationItem[] = saved ? JSON.parse(saved) : [];
     const readIds = getReadNotificationIds();
     return list.map(item => ({
       ...item,
       read: readIds.includes(String(item.id))
     }));
   } catch (e) {
-    return INITIAL_INAPP_NOTIFICATIONS;
+    return [];
+  }
+}
+
+/**
+ * Đồng bộ trực tiếp Hộp thư Chuông thông báo từ bảng `scheduled_notifications` trên Supabase.
+ * Thay thế hoàn toàn bộ nhớ cũ (localStorage) để máy tính và mọi điện thoại luôn hiển thị giống hệt nhau.
+ */
+export async function syncInAppNotificationsFromSupabase(): Promise<InAppNotificationItem[]> {
+  const supabase = getSupabase();
+  if (!supabase) {
+    return getInAppNotifications();
+  }
+  try {
+    const { data, error } = await supabase
+      .from('scheduled_notifications')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.warn('[InAppNotification] Lỗi đọc scheduled_notifications từ Supabase:', error);
+      return getInAppNotifications();
+    }
+
+    const readIds = getReadNotificationIds();
+    const mapped: InAppNotificationItem[] = (data || []).map((row: any) => {
+      const id = String(row.id);
+      const isUrgent =
+        String(row.loai_thong_bao || '').toUpperCase().includes('KHẨN') ||
+        row.trang_thai === 'sent';
+      return {
+        id,
+        tieu_de: row.tieu_de || 'Thông báo Mặt trận',
+        noi_dung: row.noi_dung || '',
+        dia_diem: row.dia_diem || '',
+        thoi_gian_gui: row.thoi_gian_gui || '',
+        type: isUrgent ? 'URGENT' : 'MEETING',
+        created_at: row.created_at || row.thoi_gian_gui || new Date().toISOString(),
+        read: readIds.includes(id),
+      };
+    });
+
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(LOCAL_INAPP_NOTIFS_KEY, JSON.stringify(mapped));
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+    return mapped;
+  } catch (e) {
+    console.warn('[InAppNotification] Ngoại lệ đồng bộ từ Supabase:', e);
+    return getInAppNotifications();
   }
 }
 
@@ -1049,6 +1107,8 @@ export async function broadcastToAllDevices(payload: {
     };
 
     let sentCount = 0;
+    let failedCount = 0;
+    let vapidConfigured: boolean | null = null;
     const pushEndpoints = ['/api/cron-push', '/api/send-push'];
 
     for (const endpoint of pushEndpoints) {
@@ -1064,7 +1124,11 @@ export async function broadcastToAllDevices(payload: {
         clearTimeout(timeoutId);
         if (res.ok) {
           const json = await res.json().catch(() => ({}));
-          sentCount = json.sentCount || subscribers.length || 1;
+          if (typeof json.vapidConfigured === 'boolean') {
+            vapidConfigured = json.vapidConfigured;
+          }
+          sentCount = typeof json.sentCount === 'number' ? json.sentCount : 0;
+          failedCount = typeof json.failedCount === 'number' ? json.failedCount : 0;
           break;
         }
       } catch (e) {
@@ -1150,13 +1214,24 @@ export async function broadcastToAllDevices(payload: {
     // Phát âm thanh chuông báo Red Badge
     playNotificationSound();
 
+    let resultMessage = '';
+    if (vapidConfigured === false) {
+      resultMessage =
+        'Đã lưu & đồng bộ hộp thư thông báo trên Supabase. Lưu ý: Máy chủ hiện tại chưa có VAPID_PRIVATE_KEY (localhost) nên chưa đẩy Web Push sang điện thoại — hãy bấm phát từ trang chính thức mattranbinhtien.vercel.app!';
+    } else if (subscribers.length === 0) {
+      resultMessage =
+        'Đã đồng bộ hộp thư thông báo trên Supabase (hiện chưa có thiết bị nào đăng ký nhận Web Push).';
+    } else if (sentCount > 0) {
+      resultMessage = `Đã đẩy Web Push thành công tới ${sentCount}/${subscribers.length} thiết bị${failedCount > 0 ? ` (${failedCount} thiết bị hết hạn/đã dọn)` : ''} và đồng bộ hộp thư thông báo!`;
+    } else {
+      resultMessage = `Đã đồng bộ hộp thư thông báo trên Supabase, nhưng chưa đẩy được Web Push tới thiết bị nào (${failedCount}/${subscribers.length} thiết bị lỗi hoặc hết hạn — hãy mở lại app trên điện thoại để đăng ký lại quyền thông báo).`;
+    }
+
     return {
       success: true,
-      message: subscribers.length > 0
-        ? `Đã phát thông báo thành công tới ${subscribers.length} thiết bị, cập nhật trạng thái đã gửi (sent) và bật chuông đỏ hệ thống!`
-        : `Đã phát thông báo khẩn cấp, cập nhật trạng thái đã gửi (sent) và bật chuông đỏ ứng dụng!`,
+      message: resultMessage,
       subscribersCount: subscribers.length,
-      sentCount: sentCount || (subscribers.length > 0 ? subscribers.length : 1),
+      sentCount,
     };
   } catch (err: any) {
     console.error('[Broadcast] Ngoại lệ khi broadcastToAllDevices:', err);
